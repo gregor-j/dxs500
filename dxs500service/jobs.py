@@ -25,6 +25,9 @@ STATE_ABORTED = "aborted"
 CAUSE_NOT_IDENTIFIED = dxs500.CAUSE_NOT_IDENTIFIED
 CAUSE_COMMUNICATION_LOST = dxs500.CAUSE_COMMUNICATION_LOST
 CAUSE_PORT_UNAVAILABLE = "port_unavailable"
+CAUSE_ABORTED_BY_CLIENT = dxs500.CAUSE_ABORTED_BY_CLIENT
+# Cause code of a measurement job that the service stop aborted.
+CAUSE_SERVICE_STOPPING = "service_stopping"
 # Cause code of a job that an unexpected exception of the service ended (a programming error).
 CAUSE_INTERNAL_ERROR = "internal_error"
 # Result of a job that an internal error ended after MEAS. Partial values are never returned.
@@ -55,6 +58,10 @@ class InvalidJob(Exception):
 
 class PortBusy(Exception):
     """The port already has a running job (HTTP 409)."""
+
+
+class ServiceStopping(Exception):
+    """The service stops and accepts no new job (HTTP 503)."""
 
 
 class Protocol(object):
@@ -103,6 +110,15 @@ class Protocol(object):
         self.line(log_module.ERROR, message)
 
 
+_REQUEST_LINES = {
+    CAUSE_ABORTED_BY_CLIENT: "abort requested by the client application",
+    CAUSE_SERVICE_STOPPING: "abort requested: the service is stopping",
+}
+_READINESS_LINES = {
+    CAUSE_ABORTED_BY_CLIENT: "abort ignored: a readiness check always runs to its end",
+    CAUSE_SERVICE_STOPPING: "the service is stopping: a readiness check runs to its end",
+}
+
 _LEVEL_NAMES = {log_module.INFO: "info", log_module.WARNING: "warning", log_module.ERROR: "error"}
 
 
@@ -128,8 +144,10 @@ class Job(object):
         self.cause = None
         self.result = None
         self.instrument = None
-        # Set when the client application aborts the job. The workflow reads it.
+        # Set at the first abort request. The workflow reads it.
         self.abort_requested = threading.Event()
+        # Cause code of the first abort request. A later request does not change it.
+        self.abort_cause = None
         self._lock = threading.Lock()
 
     def finish(self, state, cause=None, result=None):
@@ -141,20 +159,26 @@ class Job(object):
             self.result = result
             self.state = state
 
-    def request_abort(self):
-        """Ask the workflow to abort the job. Return nothing.
+    def request_abort(self, cause=CAUSE_ABORTED_BY_CLIENT):
+        """Ask the workflow to abort the job for `cause`. Return nothing.
 
-        A job that has ended stays unchanged. A readiness check always runs to
-        its end: the protocol records that the abort is ignored. Otherwise, the
-        protocol records the request before the workflow can read it.
+        `cause` is CAUSE_ABORTED_BY_CLIENT or CAUSE_SERVICE_STOPPING. A job
+        that has ended stays unchanged. A readiness check always runs to its
+        end. The first request sets the cause; the protocol records it before
+        the workflow can read it. A later request is only recorded.
         """
         with self._lock:
             if self.state != STATE_RUNNING:
                 return
             if self.type == TYPE_READINESS:
-                self.protocol.info("abort ignored: a readiness check always runs to its end")
+                self.protocol.info(_READINESS_LINES[cause])
                 return
-            self.protocol.warning("abort requested by the client application")
+            if self.abort_requested.is_set():
+                self.protocol.info("%s; the abort continues with the cause %s" % (
+                    _REQUEST_LINES[cause], self.abort_cause))
+                return
+            self.abort_cause = cause
+            self.protocol.warning(_REQUEST_LINES[cause])
             self.abort_requested.set()
 
     def set_instrument(self, identity):
@@ -193,14 +217,17 @@ class JobManager(object):
         self._lock = threading.Lock()
         self._jobs = {}  # job id -> Job; only the last job of each port stays
         self._last = {}  # port id -> last Job of the port
-        self._threads = []
+        self._runs = []  # (Job, Thread) of each started job
+        self._stopping = False
 
     def create(self, request):
         """Validate `request` (a decoded JSON body), start the job, and return its id.
 
-        Raise UnknownTarget, InvalidJob, or PortBusy. Validation happens before
-        any byte goes to the instrument.
+        Raise ServiceStopping, UnknownTarget, InvalidJob, or PortBusy.
+        Validation happens before any byte goes to the instrument.
         """
+        if self.stopping:
+            raise ServiceStopping()
         if not isinstance(request, dict):
             raise InvalidJob([{"field": "body", "message": "must be a JSON object"}])
         if request.get("instrument") != INSTRUMENT:
@@ -225,6 +252,8 @@ class JobManager(object):
         if errors:
             raise InvalidJob(errors)
         with self._lock:
+            if self._stopping:
+                raise ServiceStopping()
             last = self._last.get(port)
             if last is not None and last.state == STATE_RUNNING:
                 raise PortBusy(port)
@@ -241,9 +270,9 @@ class JobManager(object):
                 del self._jobs[last.id]
             self._jobs[job_id] = job
             self._last[port] = job
-        thread = threading.Thread(target=self._run, args=(job,))
-        thread.daemon = True
-        self._threads.append(thread)
+            thread = threading.Thread(target=self._run, args=(job,))
+            thread.daemon = True
+            self._runs.append((job, thread))
         thread.start()
         return job_id
 
@@ -272,10 +301,33 @@ class JobManager(object):
             job = self._last.get(port)
         return job.id if job is not None and job.state == STATE_RUNNING else None
 
-    def stop(self):
-        """Wait briefly for running jobs to end."""
-        for thread in self._threads:
-            thread.join(self._timeout_s + 1.0)
+    @property
+    def stopping(self):
+        """True after the start of the service stop: the manager accepts no new job."""
+        with self._lock:
+            return self._stopping
+
+    def stop(self, timeout_s):
+        """Refuse new jobs, abort the running measurement jobs, and wait for all jobs to end.
+
+        The wait has one deadline for all jobs: `timeout_s` seconds from now.
+        A readiness check runs to its end. For each job that still runs at the
+        deadline, log `shutdown timeout` and write a protocol error line. The
+        state of that job stays unchanged: the service does not know it.
+        """
+        with self._lock:
+            self._stopping = True
+            runs = [(job, thread) for job, thread in self._runs if thread.is_alive()]
+        for job, _ in runs:
+            job.request_abort(CAUSE_SERVICE_STOPPING)
+        deadline = time.time() + timeout_s
+        for _, thread in runs:
+            thread.join(max(0.0, deadline - time.time()))
+        for job, thread in runs:
+            if thread.is_alive():
+                # Closing the port does not stop a test: the instrument state is unclear.
+                self._log.error("shutdown timeout", port=job.port, job_id=job.id)
+                job.protocol.error("service stop timeout: the instrument state is unclear")
 
     def _run(self, job):
         """Run a job to its end. Never raise."""
@@ -346,8 +398,8 @@ class JobManager(object):
         except dxs500.NotIdentified:
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
         except dxs500.Aborted:
-            # An abort is not a failure: the operator ended the job on purpose.
-            job.finish(STATE_ABORTED, dxs500.CAUSE_ABORTED_BY_CLIENT)
+            # An abort is not a failure. The first abort request gives the cause.
+            job.finish(STATE_ABORTED, job.abort_cause)
         except dxs500.JobFailed as error:
             job.finish(STATE_FAILED, error.cause, error.result)
         except dxs500.CommunicationError as error:

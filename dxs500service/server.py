@@ -57,13 +57,20 @@ def make_server(host, port, ports, jobs):
             if path != "/api/v1/jobs":
                 self._send(404, {"error": "not_found"})
                 return
+            body = self._read_body()
+            # The first check: every job request during a service stop gets the same answer.
+            if jobs.stopping:
+                self._send(503, {"error": "service_stopping"})
+                return
             try:
-                request = json.loads(self._read_body().decode("utf-8"))
+                request = json.loads(body.decode("utf-8"))
             except ValueError:
                 self._send(400, {"errors": [{"field": "body", "message": "must be valid JSON"}]})
                 return
             try:
                 job_id = jobs.create(request)
+            except job_module.ServiceStopping:
+                self._send(503, {"error": "service_stopping"})
             except job_module.UnknownTarget as error:
                 self._send(404, {"error": "not_found", "message": str(error)})
             except job_module.InvalidJob as error:

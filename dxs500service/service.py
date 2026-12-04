@@ -14,6 +14,8 @@ from dxs500service import gelf, jobs, log as log_module, ports, server
 
 EXIT_CRASH = 1
 EXIT_CONFIG = 2
+# Seconds that a service stop waits for the running jobs, unless the configuration sets it.
+DEFAULT_SHUTDOWN_TIMEOUT_S = 10.0
 
 
 def make_log(config, stream=None):
@@ -51,13 +53,19 @@ class Service(object):
         server.serve_in_thread(self._server)
 
     def stop(self):
-        """Stop the HTTP server and the forwarding processes. Do nothing if already stopped."""
+        """Stop the service. Do nothing if already stopped.
+
+        Refuse new jobs and abort the running measurement jobs. Keep the HTTP
+        server up until the jobs have ended or the shutdown timeout has run
+        out. Then stop the HTTP server, close the serial ports, and stop the
+        forwarding processes.
+        """
         if self._stopped:
             return
         self._stopped = True
+        self._jobs.stop(self.config["limits"].get("shutdown_timeout_s", DEFAULT_SHUTDOWN_TIMEOUT_S))
         self._server.shutdown()
         self._server.server_close()
-        self._jobs.stop()
         self._ports.stop()
         self._log.info("service stop")
 

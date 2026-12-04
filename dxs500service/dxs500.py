@@ -339,9 +339,10 @@ class JobFailed(Exception):
 
 
 class Aborted(Exception):
-    """The client application aborted the job. The cleanup ran as far as possible.
+    """The job was aborted. The cleanup ran as far as possible.
 
-    An abort is not a failure: the job ends `aborted` with CAUSE_ABORTED_BY_CLIENT.
+    An abort is not a failure: the job ends `aborted` with the cause of the
+    first abort request.
     """
 
 
@@ -378,8 +379,8 @@ def fail(link, cause, message, commands, result=None):
 
 
 def abort_job(link, commands):
-    """Run the cleanup `commands` after an abort of the client application, then raise Aborted."""
-    link.trace.warning("the client application aborted the job")
+    """Run the cleanup `commands` after an abort request, then raise Aborted."""
+    link.trace.warning("the job is aborted")
     cleanup(link, commands)
     raise Aborted()
 
