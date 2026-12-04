@@ -96,6 +96,27 @@ class InsulationResistanceWorkflowTest(InsulationResistanceTestCase):
         self.assertEqual("test_running_at_start", job["cause"])
         self.assertEqual([b"REM", b"*IDN?", b"*STB?", b"STOP", b"QUIT", b"GTL"], self.sent())
 
+    def test_same_family_instrument_gets_local_control_back_and_no_configuration(self):
+        replies = insulation_replies()
+        replies[b"*IDN?\n"] = b"SEFELEC,SXS16,0001,V1.00" + CR + XON
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "instrument_not_identified"), (job["state"], job["cause"]))
+        self.assertEqual([b"REM", b"*IDN?", b"GTL"], self.sent())
+        messages = [line["message"] for line in job["lines"]]
+        self.assertIn("same-family instrument: giving local control back with GTL", messages)
+        self.assertIn("cleanup completed: GTL", messages)
+
+    def test_unknown_instrument_gets_nothing_more(self):
+        replies = insulation_replies()
+        replies[b"*IDN?\n"] = b"ACME,PSU100,1,V2" + CR + XON
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "instrument_not_identified"), (job["state"], job["cause"]))
+        self.assertEqual([b"REM", b"*IDN?"], self.sent())
+        self.assertIn("unknown instrument: local control not given back, nothing more is sent",
+                      [line["message"] for line in job["lines"]])
+
     def test_malformed_measurement_is_state_unclear(self):
         self.simulator("port-a").replies = insulation_replies(measurement=b"garbage")
         job = self.run_job()

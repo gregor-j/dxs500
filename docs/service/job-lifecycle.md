@@ -12,8 +12,25 @@ different ports run at the same time.
 
 The first job of a port does the [port takeover](#port-takeover). Every job,
 also a readiness check, identifies the instrument with `REM` and `*IDN?` before
-it sends anything else. If the reply is not a DXS500, the job ends with
-`instrument_not_identified` and the service sends nothing more.
+it sends anything else. If the reply is not a DXS500, the job ends `failed`
+with `instrument_not_identified`. The service sends no configuration command.
+What it sends next depends on the reply:
+
+- **Same-family instrument.** The reply has exactly four comma-separated
+  fields, field 1 contains `SEFELEC`, and field 2 matches `^[A-Z]*XS[0-9]*`
+  (for example `SEFELEC,SXS16,0001,V1.00`). Both checks ignore case and
+  surrounding whitespace. The instrument is in remote mode, and it knows `GTL`.
+  The service sends `GTL` once as a cleanup step to give local control back.
+  The protocol records the decision (`same-family instrument: giving local
+  control back with GTL`) and the cleanup output. A failed `GTL` (timeout,
+  malformed reply, port error) is not repeated and does not change the cause.
+  The protocol then also records `return to local control not confirmed`.
+- **Unknown instrument.** Every other reply. Its command set is not known, so
+  the service sends nothing more. The instrument can stay in remote mode. The
+  protocol records `unknown instrument: local control not given back, nothing
+  more is sent`.
+
+An abort before this decision ends the job `aborted` as usual.
 
 ## Result retention
 

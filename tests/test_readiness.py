@@ -35,6 +35,8 @@ class ReadinessTest(ServiceTestCase):
         self.assertEqual("instrument_not_identified", job["cause"])
         self.assertIsNone(job["result"])
         self.assertEqual([b"REM", b"*IDN?"], simulator.messages())
+        self.assertIn("unknown instrument: local control not given back, nothing more is sent",
+                      [line["message"] for line in job["lines"]])
 
     def test_unknown_port_and_instrument_return_404_and_send_nothing(self):
         for body in (dict(READINESS, port="nope"), dict(READINESS, instrument="mgr10")):

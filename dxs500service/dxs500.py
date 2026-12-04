@@ -290,6 +290,20 @@ def parse_identity(reply):
     }
 
 
+_FAMILY_MODEL = re.compile(r"^[A-Z]*XS[0-9]*", re.IGNORECASE)
+
+
+def is_same_family(reply):
+    """Return True if a `*IDN?` reply identifies an instrument of the DXS500 command family.
+
+    The reply must have four fields. Field 1 must contain SEFELEC. Field 2 must
+    start with an XS model name. Case is not important.
+    """
+    fields = [field.strip() for field in reply.split(",")]
+    return (len(fields) == 4 and "SEFELEC" in fields[0].upper()
+            and _FAMILY_MODEL.match(fields[1]) is not None)
+
+
 _EVENT_REPLY = re.compile(r"^#H([0-9A-Fa-f]{1,2})$")
 
 
@@ -470,7 +484,16 @@ def identify(link, abort=None):
     reply = query_with_retry(link, "*IDN?", CLEANUP_REMOTE, _identity_reply, abort, CAUSE_NOT_IDENTIFIED)
     identity = parse_identity(reply)
     if identity is None:
-        raise NotIdentified("*IDN? reply does not identify a %s: %s" % (MODEL, escape(reply)))
+        message = "*IDN? reply does not identify a %s: %s" % (MODEL, escape(reply))
+        link.trace.error(message)
+        if is_same_family(reply):
+            link.trace.info("same-family instrument: giving local control back with GTL")
+            if not cleanup(link, CLEANUP_REMOTE):
+                link.trace.error("return to local control not confirmed")
+        else:
+            # Do not send GTL to an unknown instrument: its command set is not known.
+            link.trace.warning("unknown instrument: local control not given back, nothing more is sent")
+        raise NotIdentified(message)
     link.trace.info("instrument identified: %s %s, firmware %s" % (
         identity["manufacturer"], identity["model"], identity["firmware"]))
     return identity

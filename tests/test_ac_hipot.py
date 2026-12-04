@@ -139,6 +139,19 @@ class AcHipotWorkflowTest(AcHipotTestCase):
         job = self.run_job()
         self.assertEqual("instrument_not_identified", job["cause"])
         self.assertEqual([b"REM", b"*IDN?"], self.sent())
+        self.assertIn("unknown instrument: local control not given back, nothing more is sent",
+                      [line["message"] for line in job["lines"]])
+
+    def test_same_family_instrument_gets_local_control_back_and_no_configuration(self):
+        replies = hipot_replies()
+        replies[b"*IDN?\n"] = b"SEFELEC,SXS16,0001,V1.00" + CR + XON
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "instrument_not_identified"), (job["state"], job["cause"]))
+        self.assertEqual([b"REM", b"*IDN?", b"GTL"], self.sent())
+        messages = [line["message"] for line in job["lines"]]
+        self.assertIn("same-family instrument: giving local control back with GTL", messages)
+        self.assertIn("cleanup completed: GTL", messages)
 
     def test_running_test_at_start_is_stopped_and_not_started_again(self):
         self.simulator("port-a").replies = hipot_replies(stb_sequence=(RUNNING,))
