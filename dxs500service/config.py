@@ -52,6 +52,7 @@ def check_config(config):
 
 
 def _check_port(port, where):
+    """Raise ConfigError if `port` (at `where`) is not a valid port setting."""
     port = _object(port, where)
     _only_keys(port, ("device", "line", "forwarding"), where)
     _string(_required(port, "device", where), where + ".device")
@@ -71,6 +72,7 @@ def _check_port(port, where):
 
 
 def _check_limits(limits):
+    """Raise ConfigError if `limits` is not a valid limits object."""
     spec = (
         ("max_retries", int, 0, 100),
         ("command_timeout_s", float, 0.0, 3600.0),
@@ -106,11 +108,13 @@ def _only_keys(obj, allowed, where):
 
 
 def _string(value, where):
+    """Raise ConfigError if `value` is not a non-empty string."""
     if not isinstance(value, basestring) or not value.strip():
         raise ConfigError("%s: must be a non-empty string" % where)
 
 
 def _integer(value, where, low, high):
+    """Raise ConfigError if `value` is not an integer from `low` to `high`."""
     if isinstance(value, bool) or not isinstance(value, (int, long)):
         raise ConfigError("%s: must be an integer" % where)
     if not low <= value <= high:
@@ -118,6 +122,7 @@ def _integer(value, where, low, high):
 
 
 def _number(value, where, low, high, exclusive_low=False):
+    """Raise ConfigError if `value` is not a number from `low` to `high`."""
     if isinstance(value, bool) or not isinstance(value, (int, long, float)):
         raise ConfigError("%s: must be a number" % where)
     if value > high or value < low or (exclusive_low and value == low):
@@ -125,6 +130,7 @@ def _number(value, where, low, high, exclusive_low=False):
 
 
 def _command(value, where):
+    """Raise ConfigError if `value` is not a non-empty list of non-empty strings."""
     if not isinstance(value, list) or not value:
         raise ConfigError("%s: must be a non-empty list of strings" % where)
     for item in value:

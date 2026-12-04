@@ -36,6 +36,11 @@ count to the service. A clean stop or a configuration error ends the loop.
 After a restart, the service stops each stale forwarding process, starts it
 again, and logs `service restart`.
 
+The stop command runs before the start because a crashed service can leave its
+forwarding process running. The stop command cleans up that stale forwarder. It
+sends nothing to an instrument. A clean stop of the service also stops the
+forwarding processes it started.
+
 ## HTTP API
 
 `GET /api/v1/health` returns the service version and, for each port, the owner

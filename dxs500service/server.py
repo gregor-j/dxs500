@@ -42,6 +42,7 @@ def make_server(host, port, ports):
 
 
 def serve_in_thread(server):
+    """Serve requests in a daemon thread. Return the thread."""
     thread = threading.Thread(target=server.serve_forever)
     thread.daemon = True
     thread.start()

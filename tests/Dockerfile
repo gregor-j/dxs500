@@ -1,4 +1,4 @@
-FROM python:2.7.18-slim
+FROM python:2.7.16-slim
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 RUN --mount=type=secret,id=ca \

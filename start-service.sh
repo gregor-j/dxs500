@@ -10,15 +10,22 @@ restarts=0
 child=
 trap 'stopping=1; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT
 while :; do
+    [ -n "$stopping" ] && exit 0
     DXS500_RESTART_COUNT=$restarts ${PYTHON:-python} -m dxs500service "$1" &
     child=$!
     wait "$child"
     code=$?
     if [ -n "$stopping" ]; then wait "$child" 2>/dev/null; exit 0; fi
+    child=
     case $code in
         0|2) exit "$code" ;;
     esac
     restarts=$((restarts + 1))
     echo "service exited with code $code; restart $restarts" >&2
-    sleep "${DXS500_RESTART_DELAY:-2}"
+    # Sleep in the background: a trapped signal does not interrupt a foreground sleep.
+    sleep "${DXS500_RESTART_DELAY:-2}" &
+    child=$!
+    wait "$child"
+    child=
+    [ -n "$stopping" ] && exit 0
 done

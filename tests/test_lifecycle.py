@@ -7,7 +7,9 @@ import socket
 import tempfile
 import shutil
 import StringIO
+import time
 import unittest
+import urllib2
 
 from dxs500service import __version__, service
 from tests.harness import FakeController, GelfReceiver, ServiceTestCase, make_config
@@ -35,6 +37,7 @@ class GelfEventTest(ServiceTestCase):
         self.assert_gelf_context(message)
 
     def test_first_start_stops_nothing_first(self):
+        # Seam: call order is visible only on the fake controller, not over HTTP.
         self.assertEqual("start", self.controller.calls[0][0])
 
     def test_no_restart_event_at_first_start(self):
@@ -53,6 +56,7 @@ class RestartEventTest(ServiceTestCase):
         self.assertEqual(2, message["_restart_count"])
 
     def test_stale_forwarding_process_is_stopped_before_start(self):
+        # Seam: call order is visible only on the fake controller, not over HTTP.
         for port_id in ("port-a", "port-b"):
             first = [c[0] for c in self.controller.calls if c[1] == port_id][:2]
             self.assertEqual(["stop", "start"], first)
@@ -65,20 +69,61 @@ class RestartEventTest(ServiceTestCase):
 
 class SupervisionTest(ServiceTestCase):
     def test_dead_forwarding_process_is_restarted_and_logged(self):
-        self.controller.die("port-a")
+        self.controller.die("port-a")  # Seam: the fake controller simulates the death.
+        # Condition: port-a was started a second time.
         self.assertTrue(self.wait_until(lambda: len(self.controller.starts("port-a")) == 2))
         self.assertIsNotNone(self.gelf.wait_for("forwarding process died"))
+        # Condition: the health endpoint shows port-a owned by its forwarding process again.
         self.assertTrue(self.wait_until(
             lambda: self.get("/api/v1/health")[1]["ports"]["port-a"]["owner"] == "forwarding_process"))
         self.assertEqual(1, len(self.controller.starts("port-b")))
 
     def test_forwarding_processes_are_stopped_with_the_service(self):
         self.service.stop()
+        # Seam: after stop there is no HTTP server, so check the fake controller.
         stops = sorted(c[1] for c in self.controller.calls if c[0] == "stop")
         self.assertEqual(["port-a", "port-b"], stops)
 
 
+class FailingStartTest(unittest.TestCase):
+    def setUp(self):
+        self.gelf = GelfReceiver()
+        self.controller = FakeController()
+        self.controller.failing_starts.add("port-a")
+        self.config = make_config(self.gelf.port)
+        self.stderr = StringIO.StringIO()
+        self.service = service.Service(
+            self.config, controller=self.controller,
+            log=service.make_log(self.config, self.stderr))
+        self.service.start()
+        self.base = "http://127.0.0.1:%d" % self.service.http_port
+
+    def tearDown(self):
+        self.service.stop()
+        self.gelf.close()
+
+    def owner(self, port_id):
+        body = json.loads(urllib2.urlopen(self.base + "/api/v1/health").read())
+        return body["ports"][port_id]["owner"]
+
+    def test_failed_start_is_retried_logged_once_and_owner_stays_unused(self):
+        deadline = time.time() + 3
+        while len(self.controller.starts("port-a")) < 4 and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertGreaterEqual(len(self.controller.starts("port-a")), 4)
+        self.assertEqual("unused", self.owner("port-a"))
+        self.assertEqual("forwarding_process", self.owner("port-b"))
+        self.assertEqual(1, self.stderr.getvalue().count("forwarding process start failed"))
+        self.controller.failing_starts.clear()
+        deadline = time.time() + 3
+        while self.owner("port-a") != "forwarding_process" and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual("forwarding_process", self.owner("port-a"))
+
+
 class MainTest(unittest.TestCase):
+    # Seam: these tests call service.main directly, because start-up errors and crashes
+    # end the process before any HTTP server exists.
     def setUp(self):
         self.gelf = GelfReceiver()
         self.dir = tempfile.mkdtemp(dir=os.getcwd())
@@ -128,6 +173,7 @@ class MainTest(unittest.TestCase):
             config = make_config(self.gelf.port)
             change(config)
             return config
+        # Each lambda breaks one setting of a valid configuration.
         bad = [
             lambda c: c.pop("ports"),
             lambda c: c.update(ports={}),

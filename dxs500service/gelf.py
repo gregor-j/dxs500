@@ -21,6 +21,7 @@ class GelfSender(object):
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     def send(self, level, short_message, full_message=None, **fields):
+        """Send one message. `fields` become additional GELF fields."""
         message = {
             "version": "1.1",
             "host": self._host,

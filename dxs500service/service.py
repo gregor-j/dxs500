@@ -17,6 +17,7 @@ EXIT_CONFIG = 2
 
 
 def make_log(config, stream=None):
+    """Return a Log that sends to the GELF server of `config` and writes to `stream`."""
     sender = gelf.GelfSender(
         config["gelf"]["host"], config["gelf"]["port"], config["gelf"]["facility"]
     )
@@ -39,6 +40,7 @@ class Service(object):
         self._stopped = False
 
     def start(self):
+        """Start the forwarding processes and the HTTP server."""
         self._log.info("service start", http_port=self.http_port)
         if self._restart_count:
             self._log.warning("service restart", restart_count=self._restart_count)
@@ -46,6 +48,7 @@ class Service(object):
         server.serve_in_thread(self._server)
 
     def stop(self):
+        """Stop the HTTP server and the forwarding processes. Do nothing if already stopped."""
         if self._stopped:
             return
         self._stopped = True
@@ -73,6 +76,7 @@ def main(argv, controller=None, stderr=None, environ=None):
         restart_count = int(environ.get("DXS500_RESTART_COUNT", "0") or "0")
         service = Service(config, controller, restart_count, log)
         stop_event = threading.Event()
+        # Handler for SIGTERM: ask the main loop to stop.
         signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
         service.start()
         while not stop_event.wait(1.0):

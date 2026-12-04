@@ -3,7 +3,7 @@
 
 The harness gives a test configuration, a local UDP receiver for GELF messages,
 and a fake forwarding-process controller that records start and stop calls.
-Tests use only HTTP.
+Tests observe the service over HTTP and GELF.
 """
 from __future__ import print_function
 
@@ -22,6 +22,7 @@ class GelfReceiver(object):
     """Collect GELF datagrams on a local UDP socket."""
 
     def __init__(self):
+        """Listen on a free local port (`port`) in a background thread."""
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._socket.bind(("127.0.0.1", 0))
         self._socket.settimeout(0.05)
@@ -33,6 +34,7 @@ class GelfReceiver(object):
         self._thread.start()
 
     def _loop(self):
+        """Receive datagrams until closed."""
         while self._running:
             try:
                 data, _ = self._socket.recvfrom(65535)
@@ -51,6 +53,7 @@ class GelfReceiver(object):
         return None
 
     def close(self):
+        """Stop receiving and release the socket."""
         self._running = False
         self._thread.join()
         self._socket.close()
@@ -62,31 +65,40 @@ class FakeController(object):
     def __init__(self):
         self.calls = []
         self.running = {}
+        self.failing_starts = set()
         self._lock = threading.Lock()
 
     def start(self, port_id, command):
+        """Record a start call. Fail if the port is in `failing_starts`."""
         with self._lock:
             self.calls.append(("start", port_id, list(command)))
+            if port_id in self.failing_starts:
+                raise OSError("cannot start")
             self.running[port_id] = True
 
     def stop(self, port_id, command):
+        """Record a stop call."""
         with self._lock:
             self.calls.append(("stop", port_id, list(command or [])))
             self.running[port_id] = False
 
     def is_running(self, port_id):
+        """Return whether the fake process runs."""
         with self._lock:
             return self.running.get(port_id, False)
 
     def die(self, port_id):
+        """Make the fake process of the port die."""
         with self._lock:
             self.running[port_id] = False
 
     def starts(self, port_id):
+        """Return the start calls of the port."""
         return [c for c in list(self.calls) if c[0] == "start" and c[1] == port_id]
 
 
 def make_config(gelf_port, ports=("port-a", "port-b")):
+    """Return a valid test configuration that logs to the local GELF port."""
     config = {
         "ports": {},
         "http": {"host": "127.0.0.1", "port": 0},
@@ -116,6 +128,7 @@ class ServiceTestCase(unittest.TestCase):
     restart_count = 0
 
     def setUp(self):
+        """Start the service with a fake controller."""
         self.gelf = GelfReceiver()
         self.controller = FakeController()
         self.config = make_config(self.gelf.port)
@@ -129,6 +142,7 @@ class ServiceTestCase(unittest.TestCase):
         self.base = "http://127.0.0.1:%d" % self.service.http_port
 
     def tearDown(self):
+        """Stop the service."""
         self.service.stop()
         self.gelf.close()
 
@@ -142,6 +156,7 @@ class ServiceTestCase(unittest.TestCase):
         return response.getcode(), body, response.info().get("Content-Type")
 
     def wait_until(self, condition, timeout=3.0):
+        """Return True as soon as `condition()` is true, False after `timeout` seconds."""
         deadline = time.time() + timeout
         while time.time() < deadline:
             if condition():
