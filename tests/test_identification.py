@@ -10,6 +10,8 @@ UNKNOWN = b"ACME,PSU100,1,V2"
 
 GIVEN_BACK = "same-family instrument: giving local control back with GTL"
 NOT_GIVEN_BACK = "unknown instrument: local control not given back, nothing more is sent"
+GTL_COMPLETED = "cleanup completed: GTL"
+GTL_NOT_CONFIRMED = "return to local control not confirmed"
 
 
 def messages_of(job):
@@ -31,7 +33,7 @@ class ReadinessIdentificationTest(ServiceTestCase):
         self.assertEqual([b"REM", b"*IDN?", b"GTL"], simulator.messages())
         messages = messages_of(job)
         self.assertIn(GIVEN_BACK, messages)
-        self.assertIn("cleanup completed: GTL", messages)
+        self.assertIn(GTL_COMPLETED, messages)
 
     def test_unknown_instruments_get_nothing_more(self):
         for identity in (UNKNOWN, b"OTHER,MGR10,1,V2"):
@@ -50,7 +52,7 @@ class ReadinessIdentificationTest(ServiceTestCase):
         self.assertEqual([b"REM", b"*IDN?", b"GTL"], simulator.messages())
         messages = messages_of(job)
         self.assertTrue([m for m in messages if m.startswith("cleanup step GTL failed (no_response)")])
-        self.assertIn("return to local control not confirmed", messages)
+        self.assertIn(GTL_NOT_CONFIRMED, messages)
 
     def test_family_rule_ignores_case_and_surrounding_whitespace(self):
         simulator, job = self.run_with_identity(b" Sefelec S.A. , sxs16 ,0001,V1.00")

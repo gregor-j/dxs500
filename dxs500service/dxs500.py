@@ -277,10 +277,16 @@ def decode_status(reply):
     }
 
 
+def _identity_fields(reply):
+    """Return the four fields of a `*IDN?` reply without surrounding whitespace, or None."""
+    fields = [field.strip() for field in reply.split(",")]
+    return fields if len(fields) == 4 else None
+
+
 def parse_identity(reply):
     """Return the identity of a `*IDN?` reply, or None if it does not identify a DXS500."""
-    fields = [field.strip() for field in reply.split(",")]
-    if len(fields) != 4 or MODEL not in fields[1].upper():
+    fields = _identity_fields(reply)
+    if fields is None or MODEL not in fields[1].upper():
         return None
     return {
         "manufacturer": fields[0],
@@ -296,11 +302,13 @@ _FAMILY_MODEL = re.compile(r"^[A-Z]*XS[0-9]*", re.IGNORECASE)
 def is_same_family(reply):
     """Return True if a `*IDN?` reply identifies an instrument of the DXS500 command family.
 
-    The reply must have four fields. Field 1 must contain SEFELEC. Field 2 must
-    start with an XS model name. Case is not important.
+    The reply must have exactly four comma-separated fields. Field 1
+    (manufacturer) must contain SEFELEC. Field 2 (model) must match
+    `^[A-Z]*XS[0-9]*` from its start: letters can come before XS, and other
+    characters can follow. Both checks ignore case and surrounding whitespace.
     """
-    fields = [field.strip() for field in reply.split(",")]
-    return (len(fields) == 4 and "SEFELEC" in fields[0].upper()
+    fields = _identity_fields(reply)
+    return (fields is not None and "SEFELEC" in fields[0].upper()
             and _FAMILY_MODEL.match(fields[1]) is not None)
 
 
@@ -476,6 +484,11 @@ def _identity_reply(reply):
 
 def identify(link, abort=None):
     """Enter remote mode and return the identity. Raise NotIdentified for another instrument.
+
+    Before it raises NotIdentified, send `GTL` once as a cleanup step to an
+    instrument of the same command family (see is_same_family) to give local
+    control back. A failed `GTL` is not repeated. Send nothing more to an
+    unknown instrument.
 
     If the `*IDN?` reply stays garbled until the retry limit, raise JobFailed
     with `instrument_not_identified`.
