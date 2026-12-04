@@ -147,6 +147,8 @@ class ServiceTestCase(unittest.TestCase):
     command_timeout_s = None
     # Seconds without a byte after which the dialog is synchronized again; None keeps the default.
     quiet_period_s = None
+    # Seconds that a service stop waits for the running jobs; None keeps the default of the service.
+    shutdown_timeout_s = None
 
     def setUp(self):
         """Start the service with a fake controller."""
@@ -159,6 +161,8 @@ class ServiceTestCase(unittest.TestCase):
             self.config["limits"]["command_timeout_s"] = self.command_timeout_s
         if self.quiet_period_s is not None:
             self.config["limits"]["quiet_period_s"] = self.quiet_period_s
+        if self.shutdown_timeout_s is not None:
+            self.config["limits"]["shutdown_timeout_s"] = self.shutdown_timeout_s
         # One simulator per serial device. `opened` records each open call (device, line).
         self.simulators = dict(
             (port["device"], Dxs500Simulator()) for port in self.config["ports"].values()

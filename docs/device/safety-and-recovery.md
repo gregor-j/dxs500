@@ -112,9 +112,10 @@ The service applies these rules:
    register check (`*STB?`, `*ESR?`) before `MEAS` ends the job with
    `dialog_error` without `MEAS`. Whether every such case sets a dialog error
    is not verified (V3, V8).
-7. If the client application aborts the job after a failed attempt, the step
-   is not repeated. The cleanup of rule 5 runs, and the job ends `aborted`
-   with `aborted_by_client`, never with `communication_lost`.
+7. If an abort is requested after a failed attempt (by the client
+   application or by a service stop), the step is not repeated. The cleanup of
+   rule 5 runs, and the job ends `aborted` with `aborted_by_client` or
+   `service_stopping`, never with `communication_lost`.
 
 After `MEAS`, the strict rules 3 and 4 stay in force without exception.
 `MEAS` is never repeated, and no step after `MEAS` (status reads, `*ESR?`,

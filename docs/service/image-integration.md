@@ -45,10 +45,42 @@ At start-up, the service starts the forwarding process of each configured
 port, as the image did before. Each forwarding process then works as before
 until the first job for its port arrives.
 
+### Stop the service
+
 To stop the service, send `SIGTERM` (or `SIGINT`) to the start script. The
-script passes `SIGTERM` to the service. The service stops the forwarding
-processes that it started, closes the serial ports, logs `service stop`, and
-exits with code 0. Then the script ends.
+script passes `SIGTERM` to the service. The service stops in this order:
+
+1. It refuses new jobs: `POST /api/v1/jobs` returns 503 with
+   `{"error": "service_stopping"}`.
+2. It aborts each running measurement job with the cause `service_stopping`.
+   Each job runs its abort cleanup (for example `STOP`, `QUIT`, `GTL` after
+   `MEAS`). A readiness check runs to its end.
+3. It waits until all jobs have ended, but not longer than
+   `limits.shutdown_timeout_s` (default 10 s) in total. The HTTP API stays
+   available during this wait.
+4. For each job that still runs after this time, it logs the error
+   `shutdown timeout`. The instrument state is then unclear: check the
+   instrument with the manufacturer's procedures.
+5. It stops the HTTP server.
+6. It closes the serial ports and stops the forwarding processes that it
+   started.
+7. It logs `service stop` and exits with code 0, also after a shutdown
+   timeout. Then the script ends.
+
+A second `SIGTERM` or `SIGINT` during the stop is logged
+(`stop request ignored: the service is stopping`) and has no other effect.
+The [job lifecycle](job-lifecycle.md#service-stop) tells what happens to the
+jobs.
+
+Closing the serial port does not stop a test on the instrument. Therefore
+`SIGKILL` must not interrupt the stop. Set the kill deadline of the init
+system (for example the stop timeout of the service unit) to at least:
+
+- `limits.shutdown_timeout_s`,
+- plus 5 s for each stop stage of each forwarding process that the service
+  stops (the stop command, SIGTERM, SIGKILL: up to 15 s for each port that
+  still has its forwarding process),
+- plus a margin.
 
 ### Supervisor loop
 
@@ -158,6 +190,8 @@ Service events outside a job:
 | `port takeover` | `_port` |
 | `port takeover failed` | `_port`, `_error` |
 | `job crash` | `_job_id`; `full_message` has the traceback |
+| `shutdown timeout` (level 3) | `_port`, `_job_id`; the job still ran when the shutdown timeout ran out. The instrument state is unclear. |
+| `stop request ignored: the service is stopping` (level 4) | None |
 
 A configuration error is sent to GELF only if the file has a usable `gelf`
 object.

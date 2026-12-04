@@ -14,6 +14,9 @@ from dxs500service import gelf, jobs, log as log_module, ports, server
 
 EXIT_CRASH = 1
 EXIT_CONFIG = 2
+# Seconds that a service stop waits for the running jobs, unless the configuration sets it.
+DEFAULT_SHUTDOWN_TIMEOUT_S = 10.0
+STOP_IGNORED = "stop request ignored: the service is stopping"
 
 
 def make_log(config, stream=None):
@@ -40,6 +43,8 @@ class Service(object):
             config["http"]["host"], config["http"]["port"], self._ports, self._jobs
         )
         self.http_port = self._server.server_address[1]
+        self._stop_lock = threading.Lock()
+        self._stop_started = False
         self._stopped = False
 
     def start(self):
@@ -51,15 +56,26 @@ class Service(object):
         server.serve_in_thread(self._server)
 
     def stop(self):
-        """Stop the HTTP server and the forwarding processes. Do nothing if already stopped."""
-        if self._stopped:
-            return
-        self._stopped = True
+        """Stop the service. Do nothing if already stopped.
+
+        Refuse new jobs and abort the running measurement jobs. Keep the HTTP
+        server up until the jobs have ended or the shutdown timeout has run
+        out. Then stop the HTTP server, close the serial ports, and stop the
+        forwarding processes. A call during a stop (for example from a second
+        signal) is logged and returns at once: it does not shorten the wait.
+        """
+        with self._stop_lock:
+            if self._stop_started:
+                if not self._stopped:
+                    self._log.warning(STOP_IGNORED)
+                return
+            self._stop_started = True
+        self._jobs.stop(self.config["limits"].get("shutdown_timeout_s", DEFAULT_SHUTDOWN_TIMEOUT_S))
         self._server.shutdown()
         self._server.server_close()
-        self._jobs.stop()
         self._ports.stop()
         self._log.info("service stop")
+        self._stopped = True
 
 
 def main(argv, controller=None, stderr=None, environ=None):
@@ -80,8 +96,20 @@ def main(argv, controller=None, stderr=None, environ=None):
         restart_count = int(environ.get("DXS500_RESTART_COUNT", "0") or "0")
         service = Service(config, controller, restart_count, log)
         stop_event = threading.Event()
-        # Handler for SIGTERM: ask the main loop to stop.
-        signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
+
+        def on_signal(*_):
+            """Ask the main loop to stop the service (SIGTERM, SIGINT).
+
+            A later signal only logs one line: it must not interrupt the stop,
+            because an early close of the port does not stop a test. This
+            handler does not call Service.stop(), so the line is not repeated.
+            """
+            if stop_event.is_set():
+                log.warning(STOP_IGNORED)
+            stop_event.set()
+
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
         service.start()
         while not stop_event.wait(1.0):
             pass
@@ -92,7 +120,8 @@ def main(argv, controller=None, stderr=None, environ=None):
         if service is not None:
             service.stop()
         return EXIT_CRASH
-    service.stop()
+    if service is not None:
+        service.stop()
     return 0
 
 

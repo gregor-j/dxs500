@@ -79,8 +79,8 @@ def _check_limits(limits):
         ("job_timeout_s", float, 0.0, 86400.0),
         ("supervise_interval_s", float, 0.0, 3600.0),
     )
-    _only_keys(limits, [name for name, _, _, _ in spec] + ["status_poll_interval_s", "quiet_period_s"],
-               "limits")
+    _only_keys(limits, [name for name, _, _, _ in spec]
+               + ["status_poll_interval_s", "quiet_period_s", "shutdown_timeout_s"], "limits")
     # Optional; the job manager uses 0.5 s when it is missing.
     if "status_poll_interval_s" in limits:
         _number(limits["status_poll_interval_s"], "limits.status_poll_interval_s", 0.0, 60.0,
@@ -88,6 +88,10 @@ def _check_limits(limits):
     # Optional; 0.2 s when it is missing. Provisional until V1 is verified.
     if "quiet_period_s" in limits:
         _number(limits["quiet_period_s"], "limits.quiet_period_s", 0.0, 10.0, exclusive_low=True)
+    # Optional; the service stop waits 10 s when it is missing.
+    if "shutdown_timeout_s" in limits:
+        _number(limits["shutdown_timeout_s"], "limits.shutdown_timeout_s", 0.0, 3600.0,
+                exclusive_low=True)
     for name, kind, low, high in spec:
         value = _required(limits, name, "limits")
         where = "limits." + name

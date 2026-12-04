@@ -56,9 +56,29 @@ _Avoid_: Port sharing, port release
 
 **Abort**:
 The end of a running job on request of the operator, through the client
-application. The service stops a running test and ends the job `aborted`. An
-abort is not a failed specimen and not an instrument fault.
+application, or on a service stop. The service stops a running test and ends
+the job `aborted`. The cause code tells the first request: `aborted_by_client`
+or `service_stopping`. An abort is not a failed specimen and not an
+instrument fault.
 _Avoid_: Cancel; `STOP` (the instrument command that an abort sends)
+
+**Service stop**:
+The controlled end of the job service, for example on `SIGTERM` at a host
+shutdown. The service refuses new jobs (503 `service_stopping`), aborts each
+running measurement job with the cause `service_stopping`, and lets a
+readiness check run to its end. It waits for the jobs, at most the shutdown
+timeout. Then it closes the serial ports and stops the forwarding processes.
+A service stop is not a crash and not a restart.
+_Avoid_: Shutdown (the host event), kill; port close (closing a port does not
+stop a test)
+
+**Shutdown timeout**:
+The longest time that a service stop waits in total for the running jobs to
+end (`limits.shutdown_timeout_s`, default 10 s). It is one deadline for all
+jobs. A job that still runs at the shutdown timeout keeps its state, and the
+service logs the error `shutdown timeout`: the instrument state is unclear.
+The shutdown timeout only limits the wait; it does not make a job safe.
+_Avoid_: Kill deadline (the limit of the init system, which must be longer)
 
 **Cause code**:
 A stable code that names why a job did not complete, for example

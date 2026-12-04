@@ -296,7 +296,7 @@ def final_verdict(link, commands):
 
 
 def check_abort(link, abort, commands):
-    """If the client application aborted the job, run the cleanup `commands` and raise Aborted."""
+    """If an abort is requested, run the cleanup `commands` and raise Aborted."""
     if abort.is_set():
         dxs500.abort_job(link, commands)
 
@@ -421,5 +421,5 @@ def _wait_for_end(link, params, poll_interval_s, grace_s, abort, commands):
                             "the test was neither seen running nor announced by an event", commands)
         if time.time() >= deadline:
             dxs500.fail(link, CAUSE_STATE_UNCLEAR, "the test did not end in time", commands)
-        # Unlike time.sleep, the wait ends at once when the client application aborts.
+        # Unlike time.sleep, the wait ends at once when an abort is requested.
         abort.wait(poll_interval_s)
