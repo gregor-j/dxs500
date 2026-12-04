@@ -20,6 +20,7 @@ DEFAULT_POLL_INTERVAL_S = 0.5
 STATE_RUNNING = "running"
 STATE_COMPLETED = "completed"
 STATE_FAILED = "failed"
+STATE_ABORTED = "aborted"
 
 CAUSE_NOT_IDENTIFIED = "instrument_not_identified"
 CAUSE_COMMUNICATION_LOST = "communication_lost"
@@ -120,14 +121,34 @@ class Job(object):
         self.cause = None
         self.result = None
         self.instrument = None
+        # Set when the client application aborts the job. The workflow reads it.
+        self.abort_requested = threading.Event()
         self._lock = threading.Lock()
 
     def finish(self, state, cause=None, result=None):
         """Set the final state. Set it last, so that a reader never sees a partial end."""
         with self._lock:
+            if state == STATE_COMPLETED and self.abort_requested.is_set():
+                self.protocol.info("abort ignored: the test had already ended")
             self.cause = cause
             self.result = result
             self.state = state
+
+    def request_abort(self):
+        """Ask the workflow to abort the job. Return nothing.
+
+        A job that has ended stays unchanged. A readiness check always runs to
+        its end: the protocol records that the abort is ignored. Otherwise, the
+        protocol records the request before the workflow can read it.
+        """
+        with self._lock:
+            if self.state != STATE_RUNNING:
+                return
+            if self.type == TYPE_READINESS:
+                self.protocol.info("abort ignored: a readiness check always runs to its end")
+                return
+            self.protocol.warning("abort requested by the client application")
+            self.abort_requested.set()
 
     def set_instrument(self, identity):
         """Remember the identity of the instrument."""
@@ -223,6 +244,19 @@ class JobManager(object):
             job = self._jobs.get(job_id)
         return None if job is None else job.status(after)
 
+    def abort(self, job_id):
+        """Abort a job and return its current status, or None for an unknown id.
+
+        The workflow stops the test, runs the cleanup, and ends the job. A job
+        that has already ended stays unchanged.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+        if job is None:
+            return None
+        job.request_abort()
+        return job.status(0)
+
     def running_job_id(self, port):
         """Return the id of the running job of a port, or None."""
         with self._lock:
@@ -259,16 +293,19 @@ class JobManager(object):
             if job.type == TYPE_AC_HIPOT:
                 result = ac_hipot.run(
                     link, protocol, job.parameters, job.set_instrument,
-                    self._poll_interval_s, self._job_timeout_s)
+                    self._poll_interval_s, self._job_timeout_s, job.abort_requested)
             elif job.type == TYPE_INSULATION_RESISTANCE:
                 result = insulation_resistance.run(
                     link, protocol, job.parameters, job.set_instrument,
-                    self._poll_interval_s, self._job_timeout_s)
+                    self._poll_interval_s, self._job_timeout_s, job.abort_requested)
             else:
                 result = dxs500.readiness(link, protocol, job.set_instrument)
         except dxs500.NotIdentified as error:
             protocol.error(str(error))
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
+        except dxs500.Aborted:
+            # An abort is not a failure: the operator ended the job on purpose.
+            job.finish(STATE_ABORTED, dxs500.CAUSE_ABORTED_BY_CLIENT)
         except dxs500.JobFailed as error:
             job.finish(STATE_FAILED, error.cause, error.result)
         except dxs500.CommunicationError as error:

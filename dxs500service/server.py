@@ -12,6 +12,7 @@ from SocketServer import ThreadingMixIn
 from dxs500service import __version__, jobs as job_module
 
 _JOB_PATH = re.compile(r"^/api/v1/jobs/([0-9a-zA-Z_-]+)$")
+_ABORT_PATH = re.compile(r"^/api/v1/jobs/([0-9a-zA-Z_-]+)/abort$")
 
 
 class _Server(ThreadingMixIn, HTTPServer):
@@ -43,7 +44,17 @@ def make_server(host, port, ports, jobs):
                 self._send(200, status)
 
         def do_POST(self):
-            if urlparse.urlsplit(self.path)[2] != "/api/v1/jobs":
+            path = urlparse.urlsplit(self.path)[2]
+            abort_match = _ABORT_PATH.match(path)
+            if abort_match:
+                self._read_body()
+                status = jobs.abort(abort_match.group(1))
+                if status is None:
+                    self._send(404, {"error": "unknown_job"})
+                else:
+                    self._send(200, status)
+                return
+            if path != "/api/v1/jobs":
                 self._send(404, {"error": "not_found"})
                 return
             try:

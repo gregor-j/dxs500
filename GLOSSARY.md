@@ -42,6 +42,12 @@ The step in which the job service stops the forwarding process of a port and
 opens the serial port exclusively, when the first job for that port arrives.
 _Avoid_: Port sharing, port release
 
+**Abort**:
+The end of a running job on request of the operator, through the client
+application. The service stops a running test and ends the job `aborted`. An
+abort is not a failed specimen and not an instrument fault.
+_Avoid_: Cancel; `STOP` (the instrument command that an abort sends)
+
 **Cause code**:
 A stable code that names why a job did not complete, for example
 `instrument_not_identified`. A failed specimen is a test verdict, not a cause
