@@ -185,6 +185,9 @@ class MainTest(unittest.TestCase):
             lambda c: c["limits"].update(unknown=1),
             lambda c: c["limits"].update(quiet_period_s=0),
             lambda c: c["limits"].update(quiet_period_s=60),
+            lambda c: c["limits"].update(shutdown_timeout_s=0),
+            lambda c: c["limits"].update(shutdown_timeout_s=3601),
+            lambda c: c["limits"].update(shutdown_timeout_s="10"),
             lambda c: c["ports"]["port-a"]["forwarding"].update(start=[]),
             lambda c: c["ports"]["port-a"]["forwarding"].update(stop="kill"),
             lambda c: c["ports"]["port-a"]["line"].update(baudrate=True),
@@ -212,6 +215,15 @@ class MainTest(unittest.TestCase):
         self.assertEqual(3, message["level"])
         self.assertEqual("test-facility", message["_facility"])
         self.assertIn("Traceback", message["full_message"])
+
+    def test_shutdown_timeout_is_optional(self):
+        from dxs500service import config
+        settings = make_config(self.gelf.port)
+        self.assertNotIn("shutdown_timeout_s", settings["limits"])
+        config.check_config(settings)
+        for value in (0.1, 3600):
+            settings["limits"]["shutdown_timeout_s"] = value
+            config.check_config(settings)
 
     def test_example_configuration_is_valid(self):
         from dxs500service import config

@@ -89,6 +89,28 @@ class StopScenarios(StopClient):
         self.assertNotIn(b"MEAS", self.sent())
         self.assert_ended(job_id, "aborted", "service_stopping")
 
+    def test_client_abort_then_stop_keeps_the_cause_of_the_client(self):
+        job_id, gated = self.start_gated(self.replies(), b"CONF\n")
+        self.abort(job_id)
+        thread = self.stop_in_background()
+        self.wait_for_line(job_id, STOP_REQUESTED + "; the abort continues with the cause aborted_by_client")
+        gated.opened.set()
+        self.assert_stop_completes(thread)
+        self.assertEqual([b"SRQ", b"CONF", b"QUIT", b"GTL"], self.sent()[-4:])
+        self.assert_ended(job_id, "aborted", "aborted_by_client")
+
+    def test_stop_then_client_abort_keeps_the_cause_of_the_stop(self):
+        job_id, gated = self.start_gated(self.replies(), b"CONF\n")
+        thread = self.stop_in_background()
+        self.wait_for_line(job_id, STOP_REQUESTED)
+        self.assertEqual(200, self.abort(job_id)[0])
+        self.wait_for_line(
+            job_id, "abort requested by the client application; the abort continues with the cause service_stopping")
+        gated.opened.set()
+        self.assert_stop_completes(thread)
+        self.assertEqual([b"SRQ", b"CONF", b"QUIT", b"GTL"], self.sent()[-4:])
+        self.assert_ended(job_id, "aborted", "service_stopping")
+
 
 class HttpDuringStopTest(StopClient, AcHipotJob):
     """The HTTP API while the service stops."""
@@ -132,6 +154,31 @@ class HttpDuringStopTest(StopClient, AcHipotJob):
         self.assertEqual([b"REM", b"*IDN?", b"*STB?", b"GTL"], self.sent())
         self.assert_ended(job_id, "completed", "None")
         self.assertNotIn(STOP_REQUESTED, self.job_messages(job_id))
+
+
+class ShutdownTimeoutTest(StopClient, AcHipotJob):
+    """A job that does not end within the shutdown timeout."""
+
+    shutdown_timeout_s = 0.5
+
+    def test_timeout_is_an_error_and_the_job_state_stays_unchanged(self):
+        # The instrument holds its reply to CONF longer than the shutdown timeout.
+        job_id, _ = self.start_gated(self.replies(), b"CONF\n")
+        thread = self.stop_in_background()
+        self.wait_for_line(job_id, STOP_REQUESTED)
+        self.assertEqual("running", self.get("/api/v1/jobs/" + job_id)[1]["state"])
+        self.assert_stop_completes(thread)
+        event = self.gelf.wait_for("shutdown timeout")
+        self.assertIsNotNone(event)
+        self.assertEqual((3, "port-a", job_id), (event["level"], event["_port"], event["_job_id"]))
+        line = self.gelf.wait_for("service stop timeout: the instrument state is unclear")
+        self.assertEqual((3, job_id), (line["level"], line["_job_id"]))
+        # The service sets no final state that it does not know.
+        self.assertFalse([m for m in self.job_messages(job_id) if m.startswith("job ended")])
+        order = [m["short_message"] for m in list(self.gelf.messages)]
+        self.assertLess(order.index("shutdown timeout"), order.index("service stop"))
+        stops = sorted(c[1] for c in self.controller.calls if c[0] == "stop")
+        self.assertEqual(["port-a", "port-b"], stops)
 
 
 class RunningTestScenarios(StopClient):
