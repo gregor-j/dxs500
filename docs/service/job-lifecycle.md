@@ -160,6 +160,44 @@ not send blindly. The job then ends with `communication_lost` or
 `state_unclear`, and the instrument state is uncertain. Follow the
 manufacturer's procedures at the instrument.
 
+## Internal error
+
+An internal error is an unexpected exception of the service, for example a
+programming error. It is not a communication failure. The job ends `failed`
+with the cause `internal_error`, also when an abort was requested at the same
+time.
+
+The service derives the reached phase from the last sent command, because a
+command without acknowledgement can still have taken effect. It runs the
+cleanup of that phase once and never sends a step again that it already sent:
+
+| Last sent command | Cleanup |
+| --- | --- |
+| None, or `REM` | `GTL` |
+| `CONF`, `HIP`, `MEG` (and each setting in the menu) | `QUIT`, `GTL` |
+| `QUIT` | `GTL` |
+| `MEAS` (and each query after it) | `STOP`, `QUIT`, `GTL` |
+| `STOP` | `QUIT`, `GTL` |
+| `GTL` | Nothing |
+
+The protocol reports each failed cleanup step, as after other errors. If the
+internal error interrupted an exchange (a command was sent, but its
+acknowledgement or reply was not read completely), or if framing is lost, the
+dialog is not synchronized. The service then sends nothing and the protocol
+says so. `MEAS` is never repeated.
+
+After `MEAS`, the `result` is always
+`{"state_unclear": true, "message": "an internal error occurred after MEAS; the test state is unclear"}`,
+whatever the cleanup did. The service returns no partial values. Before
+`MEAS`, the `result` is `null`.
+
+The protocol line of the internal error is short. The service sends the full
+traceback as the GELF message `job crash` in `full_message`. An internal error
+in the cleanup itself stops the cleanup, with one more short protocol line and
+`job crash` message; there is no second cleanup attempt. An internal error
+before the serial dialog exists ends the job `internal_error` and sends
+nothing.
+
 ## Abort
 
 `POST /api/v1/jobs/{id}/abort` asks the service to abort the job. For a running

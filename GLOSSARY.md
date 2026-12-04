@@ -66,6 +66,13 @@ A stable code that names why a job did not complete, for example
 code.
 _Avoid_: Error message, error text
 
+**Internal error**:
+An unexpected exception of the service, for example a programming error. It
+is not a communication failure and not an instrument fault. The job ends with
+the cause code `internal_error`, after the cleanup of the reached phase if the
+dialog is still synchronized.
+_Avoid_: Crash (a crash ends the whole service), communication lost
+
 **Step before MEAS**:
 One exchange with the instrument before `MEAS` is sent, for example `REM`,
 `*IDN?`, `*STB?`, `*ESR?`, a context command, or a setting. Only a step before

@@ -25,6 +25,13 @@ STATE_ABORTED = "aborted"
 CAUSE_NOT_IDENTIFIED = dxs500.CAUSE_NOT_IDENTIFIED
 CAUSE_COMMUNICATION_LOST = dxs500.CAUSE_COMMUNICATION_LOST
 CAUSE_PORT_UNAVAILABLE = "port_unavailable"
+# Cause code of a job that an unexpected exception of the service ended (a programming error).
+CAUSE_INTERNAL_ERROR = "internal_error"
+# Result of a job that an internal error ended after MEAS. Partial values are never returned.
+INTERNAL_ERROR_AFTER_MEAS_RESULT = {
+    "state_unclear": True,
+    "message": "an internal error occurred after MEAS; the test state is unclear",
+}
 
 # GELF fields that the service sets itself. A job context cannot use these names.
 _RESERVED_FIELDS = frozenset([
@@ -277,10 +284,39 @@ class JobManager(object):
         try:
             self._execute(job)
         except Exception:
-            protocol.error("internal error: " + traceback.format_exc().splitlines()[-1])
-            self._log.error("job crash", full_message=traceback.format_exc(), job_id=job.id)
-            job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)
+            # Fallback outside the workflow: no serial dialog exists, so nothing is sent.
+            self._report_internal_error(job, "internal error")
+            job.finish(STATE_FAILED, CAUSE_INTERNAL_ERROR)
         protocol.info("job ended: state %s, cause %s" % (job.state, job.cause))
+
+    def _report_internal_error(self, job, label):
+        """Write a short protocol line and send the full traceback as GELF `job crash`.
+
+        Call it only inside an `except` block: it reads the current exception.
+        """
+        trace_text = traceback.format_exc()
+        job.protocol.error("%s: %s" % (label, trace_text.splitlines()[-1]))
+        self._log.error("job crash", full_message=trace_text, job_id=job.id)
+
+    def _end_after_internal_error(self, job, link):
+        """End the job `internal_error` after the cleanup of the reached phase.
+
+        Call it only inside an `except` block. The cleanup runs only if the
+        dialog is still synchronized; otherwise nothing is sent. An unexpected
+        exception in the cleanup stops it: there is no second cleanup attempt.
+        After MEAS, the result states that the test state is unclear.
+        """
+        self._report_internal_error(job, "internal error")
+        if not link.synchronized:
+            job.protocol.error("the dialog is not synchronized; nothing is sent")
+        else:
+            try:
+                dxs500.cleanup(link, link.phase_cleanup)
+            except Exception:
+                self._report_internal_error(job, "internal error in the cleanup")
+        # After MEAS, the result states that the test state is unclear, whatever the cleanup did.
+        result = dict(INTERNAL_ERROR_AFTER_MEAS_RESULT) if link.meas_sent else None
+        job.finish(STATE_FAILED, CAUSE_INTERNAL_ERROR, result)
 
     def _execute(self, job):
         protocol = job.protocol
@@ -318,6 +354,8 @@ class JobManager(object):
         except dxs500.CommunicationError as error:
             protocol.error("%s: %s" % (error.kind, error))
             job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)
+        except Exception:
+            self._end_after_internal_error(job, link)
         else:
             job.finish(STATE_COMPLETED, result=result)
 

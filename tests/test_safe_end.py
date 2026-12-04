@@ -2,6 +2,7 @@
 """Safe end of measurement jobs: cause codes, cleanup, and bytes sent after an error."""
 from __future__ import print_function
 
+from dxs500service import ac_hipot, jobs
 from tests import test_ac_hipot, test_insulation_resistance
 from tests.test_ac_hipot import ENDED_PASS, IDLE, RUNNING, stb
 
@@ -163,6 +164,82 @@ class SafeEndTests(object):
 class AcHipotSafeEndTest(SafeEndTests, test_ac_hipot.AcHipotTestCase):
     def replies(self, **kwargs):
         return test_ac_hipot.hipot_replies(**kwargs)
+
+
+class InternalErrorTest(test_ac_hipot.AcHipotTestCase):
+    """An internal error (a programming error) ends the job `internal_error` after the phase cleanup.
+
+    The handler is central in the job runner, so the AC Hipot workflow covers all job types.
+    """
+
+    def inject(self, owner, name, after_call=True):
+        """Replace `owner.name` by a function that raises an internal error.
+
+        With `after_call`, the original function runs first, so that its bytes are sent.
+        """
+        original = getattr(owner, name)
+
+        def broken(*args, **kwargs):
+            if after_call:
+                original(*args, **kwargs)
+            raise ZeroDivisionError("injected internal error")
+        setattr(owner, name, broken)
+        self.addCleanup(setattr, owner, name, original)
+
+    def test_internal_error_before_meas_runs_the_menu_cleanup(self):
+        self.simulator("port-a").replies = test_ac_hipot.hipot_replies()
+        self.inject(ac_hipot, "_check_registers")
+        job = self.run_job()
+        self.assertEqual(("failed", "internal_error"), (job["state"], job["cause"]))
+        self.assertIsNone(job["result"])
+        self.assertEqual([b"*STB?", b"*ESR?", b"QUIT", b"GTL"], self.tail(4))
+        self.assertNotIn(b"MEAS", self.sent())
+
+    def test_internal_error_after_meas_stops_the_test_and_states_that_the_state_is_unclear(self):
+        self.simulator("port-a").replies = test_ac_hipot.hipot_replies()
+        self.inject(ac_hipot, "_wait_for_end")
+        job = self.run_job()
+        self.assertEqual(("failed", "internal_error"), (job["state"], job["cause"]))
+        self.assertEqual({"state_unclear": True,
+                          "message": "an internal error occurred after MEAS; the test state is unclear"},
+                         job["result"])
+        self.assertEqual([b"STOP", b"QUIT", b"GTL"], self.tail(3))
+        self.assertEqual(1, self.sent().count(b"MEAS"))
+
+    def test_internal_error_in_an_open_exchange_after_meas_sends_nothing_more(self):
+        self.simulator("port-a").replies = test_ac_hipot.hipot_replies()
+        original = jobs.Protocol.tx
+        seen = {"meas": False}
+
+        def broken_tx(protocol, data):
+            # Raise when the first status read after MEAS starts, before its bytes are written.
+            if seen["meas"] and data == b"*STB?\n":
+                raise ZeroDivisionError("injected internal error")
+            seen["meas"] = seen["meas"] or data == b"MEAS\n"
+            original(protocol, data)
+        jobs.Protocol.tx = broken_tx
+        self.addCleanup(setattr, jobs.Protocol, "tx", original)
+        job = self.run_job()
+        self.assertEqual(("failed", "internal_error"), (job["state"], job["cause"]))
+        self.assertTrue(job["result"]["state_unclear"])
+        self.assertEqual(b"MEAS", self.sent()[-1])
+        messages = [line["message"] for line in job["lines"]]
+        self.assertIn("the dialog is not synchronized; nothing is sent", messages)
+
+    def test_protocol_line_is_short_and_gelf_has_the_traceback(self):
+        self.simulator("port-a").replies = test_ac_hipot.hipot_replies()
+        self.inject(ac_hipot, "_check_registers")
+        job = self.run_job()
+        lines = [line["message"] for line in job["lines"] if line["message"].startswith("internal error")]
+        self.assertEqual(["internal error: ZeroDivisionError: injected internal error"], lines)
+        crash = self.gelf.wait_for("job crash")
+        self.assertIsNotNone(crash)
+        self.assertIn("Traceback", crash["full_message"])
+        self.assertIn("injected internal error", crash["full_message"])
+        self.assertEqual(job["id"], crash["_job_id"])
+
+    def tail(self, count):
+        return self.sent()[-count:]
 
 
 class InsulationResistanceSafeEndTest(
