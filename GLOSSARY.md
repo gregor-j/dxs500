@@ -37,6 +37,18 @@ A job that identifies the instrument and reads its status. It configures
 nothing and starts no test.
 _Avoid_: Self-test, ping
 
+**Forwarding process**:
+An external process that the image configures for a port. It makes the serial
+port available over the network to clients outside the job service. The job
+service starts and stops it with the configured commands.
+_Avoid_: Proxy, bridge
+
+**Protocol line**:
+One numbered entry in the protocol of a job: a step, a sent or received byte
+sequence, an event, or a decision of the service. The job status returns the
+protocol lines, and the service sends each of them as a GELF message.
+_Avoid_: Log entry when referring to the job status
+
 **Port takeover**:
 The step in which the job service stops the forwarding process of a port and
 opens the serial port exclusively, when the first job for that port arrives.
