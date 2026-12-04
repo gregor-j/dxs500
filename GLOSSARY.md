@@ -53,3 +53,34 @@ A stable code that names why a job did not complete, for example
 `instrument_not_identified`. A failed specimen is a test verdict, not a cause
 code.
 _Avoid_: Error message, error text
+
+**Step before MEAS**:
+One exchange with the instrument before `MEAS` is sent, for example `REM`,
+`*IDN?`, `*STB?`, `*ESR?`, a context command, or a setting. Only a step before
+MEAS can be repeated. `MEAS` and every exchange after it are never repeated.
+_Avoid_: Retryable command
+
+**Attempt**:
+One send of a step before MEAS and the wait for its acknowledgement or reply.
+The first attempt and each repetition are attempts.
+_Avoid_: Try, round
+
+**Retry limit**:
+The highest number of repetitions of one step before MEAS
+(`limits.max_retries`). A step has at most the retry limit plus one attempts.
+_Avoid_: Attempt limit, max attempts
+
+**Resynchronization**:
+The wait after a failed attempt until no byte arrives for the quiet period
+(`limits.quiet_period_s`). All pending bytes are logged. After it, the dialog
+is "synchronized again" and a repetition is allowed. If the line does not
+become quiet in time, nothing more is sent.
+_Avoid_: Flush, clearing the buffer
+
+**Cleanup**:
+The commands that bring the instrument back to a known state at the end of a
+job: `STOP` after `MEAS`, `QUIT` inside a menu, then `GTL`. It runs after a
+failure, after an abort, and at the normal end. A cleanup step is never
+repeated. A cleanup is not an abort: an abort is the request of the operator,
+the cleanup is what the service then sends.
+_Avoid_: Reset, recovery

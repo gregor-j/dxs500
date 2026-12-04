@@ -183,6 +183,8 @@ class MainTest(unittest.TestCase):
             lambda c: c["gelf"].update(host=""),
             lambda c: c["limits"].update(command_timeout_s=0),
             lambda c: c["limits"].update(unknown=1),
+            lambda c: c["limits"].update(quiet_period_s=0),
+            lambda c: c["limits"].update(quiet_period_s=60),
             lambda c: c["ports"]["port-a"]["forwarding"].update(start=[]),
             lambda c: c["ports"]["port-a"]["forwarding"].update(stop="kill"),
             lambda c: c["ports"]["port-a"]["line"].update(baudrate=True),

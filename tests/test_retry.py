@@ -3,9 +3,11 @@
 from __future__ import print_function
 
 import threading
+import time
 
 from tests.harness import ServiceTestCase
 from tests import test_ac_hipot, test_insulation_resistance
+from tests.test_abort import AbortClient
 from tests.simulator import CR, XON
 from tests.test_ac_hipot import IDLE, RUNNING, stb
 
@@ -54,6 +56,14 @@ class ReadinessRetryTest(ServiceTestCase):
         self.assertIn("step REM failed 3 times; the retry limit is reached", messages)
         self.assertIn("cleanup completed: GTL", messages)
 
+    def test_garbled_identity_until_the_limit_ends_instrument_not_identified_after_cleanup(self):
+        simulator = self.simulator("port-a")
+        simulator.replies[b"*IDN?\n"] = b"\xfe\xffSEFELEC,DXS500,0001,V1.00" + CR + XON
+        job = self.run_readiness()
+        self.assertEqual(("failed", "instrument_not_identified"), (job["state"], job["cause"]))
+        self.assertEqual([b"REM", b"*IDN?", b"*IDN?", b"*IDN?", b"GTL"], simulator.messages())
+        self.assertIn("cleanup completed: GTL", messages_of(job))
+
     def test_stray_bytes_that_do_not_stop_end_communication_lost_and_send_nothing_more(self):
         simulator = self.simulator("port-a")
         simulator.replies[b"REM\n"] = b""
@@ -80,7 +90,20 @@ class ReadinessRetryTest(ServiceTestCase):
             "communication not synchronized again after step REM")])
 
 
-class MeasurementRetryTests(object):
+class QuietPeriodTest(ServiceTestCase):
+    command_timeout_s = 0.3
+    quiet_period_s = 1.0
+
+    def test_synchronization_waits_for_the_configured_quiet_period(self):
+        self.simulator("port-a").replies[b"REM\n"] = [b"", XON]
+        start = time.time()
+        job = self.run_readiness()
+        self.assertEqual(("completed", None), (job["state"], job["cause"]))
+        # One timeout of the first REM, then one quiet period before the repetition.
+        self.assertGreaterEqual(time.time() - start, 0.3 + 1.0)
+
+
+class MeasurementRetryTests(AbortClient):
     """Scenarios for one measurement job type. A subclass supplies the test case and the replies."""
 
     command_timeout_s = 0.3
@@ -129,6 +152,17 @@ class MeasurementRetryTests(object):
         job = self.run_job()
         self.assertEqual(("failed", "communication_lost"), (job["state"], job["cause"]))
         self.assertEqual([b"REM", b"*IDN?", b"*STB?", b"*STB?", b"*STB?", b"GTL"], self.sent())
+
+    def test_abort_during_a_retry_ends_aborted_after_cleanup(self):
+        replies = self.replies()
+        replies[b"PAR 7\n"] = b""
+        job = self.abort_at(replies, b"PAR 7\n", self.start)
+        self.assertEqual(("aborted", "aborted_by_client"), (job["state"], job["cause"]))
+        self.assertEqual([b"PAR 7", b"QUIT", b"GTL"], self.sent()[-3:])
+        self.assertEqual(1, self.sent().count(b"PAR 7"))
+        self.assertNotIn(b"MEAS", self.sent())
+        self.assertFalse([m for m in messages_of(job) if m.startswith("repeating step")])
+        self.assertIn("cleanup completed: QUIT, GTL", messages_of(job))
 
     def test_lost_meas_acknowledgement_is_not_repeated(self):
         replies = self.replies()

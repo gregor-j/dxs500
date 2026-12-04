@@ -22,7 +22,7 @@ STATE_COMPLETED = "completed"
 STATE_FAILED = "failed"
 STATE_ABORTED = "aborted"
 
-CAUSE_NOT_IDENTIFIED = "instrument_not_identified"
+CAUSE_NOT_IDENTIFIED = dxs500.CAUSE_NOT_IDENTIFIED
 CAUSE_COMMUNICATION_LOST = dxs500.CAUSE_COMMUNICATION_LOST
 CAUSE_PORT_UNAVAILABLE = "port_unavailable"
 
@@ -180,6 +180,7 @@ class JobManager(object):
         self._log = log
         self._timeout_s = config["limits"]["command_timeout_s"]
         self._max_retries = config["limits"]["max_retries"]
+        self._quiet_s = config["limits"].get("quiet_period_s", dxs500.Framing.QUIET_S)
         self._job_timeout_s = config["limits"]["job_timeout_s"]
         self._poll_interval_s = config["limits"].get("status_poll_interval_s", DEFAULT_POLL_INTERVAL_S)
         self._lock = threading.Lock()
@@ -289,18 +290,19 @@ class JobManager(object):
             protocol.error("cannot open the serial port: %s" % error)
             job.finish(STATE_FAILED, CAUSE_PORT_UNAVAILABLE)
             return
-        link = dxs500.Link(serial_port, protocol, self._timeout_s, max_retries=self._max_retries)
+        link = dxs500.Link(serial_port, protocol, self._timeout_s, max_retries=self._max_retries,
+                           quiet_s=self._quiet_s)
         try:
             if job.type == TYPE_AC_HIPOT:
                 result = ac_hipot.run(
-                    link, protocol, job.parameters, job.set_instrument,
+                    link, job.parameters, job.set_instrument,
                     self._poll_interval_s, self._job_timeout_s, job.abort_requested)
             elif job.type == TYPE_INSULATION_RESISTANCE:
                 result = insulation_resistance.run(
-                    link, protocol, job.parameters, job.set_instrument,
+                    link, job.parameters, job.set_instrument,
                     self._poll_interval_s, self._job_timeout_s, job.abort_requested)
             else:
-                result = dxs500.readiness(link, protocol, job.set_instrument)
+                result = dxs500.readiness(link, job.set_instrument)
         except dxs500.NotIdentified as error:
             protocol.error(str(error))
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)

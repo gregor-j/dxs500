@@ -92,9 +92,10 @@ The service applies these rules:
    identifies another instrument, and an instrument report (interlock, error,
    dialog error) are never repeated.
 3. Before each repetition, the service establishes synchronization again: it
-   reads and logs every pending byte until no byte arrives for a quiet period.
-   The bytes are logged, never hidden. If bytes still arrive after the command
-   timeout, synchronization is not established. Then the service sends nothing
+   reads and logs every pending byte until no byte arrives for a quiet period
+   (`limits.quiet_period_s`, default 0.2 s). The bytes are logged, never
+   hidden. If the line is not quiet within the command timeout plus the quiet
+   period, synchronization is not established. Then the service sends nothing
    more and the job ends with `communication_lost`.
 4. A step is repeated at most `max_retries` times (deployment configuration).
    Each failed attempt, the new synchronization, and each repetition are
@@ -102,13 +103,18 @@ The service applies these rules:
 5. When the limit is reached, the job ends with `communication_lost`. The
    cleanup of the error path runs first, as long as the dialog is
    synchronized: `QUIT` inside a menu or after a failed `CONF`, `HIP`, or
-   `MEG`, then `GTL`. A cleanup step is never repeated.
+   `MEG`, then `GTL`. A cleanup step is never repeated. If the `*IDN?` reply
+   is still garbled at the limit, the job ends with
+   `instrument_not_identified` instead.
 6. A repeated setting sends the same absolute value again. A repeated context
    command can find the instrument in the context that the first attempt
    already selected. If the instrument reports this as a dialog error, the
    register check (`*STB?`, `*ESR?`) before `MEAS` ends the job with
    `dialog_error` without `MEAS`. Whether every such case sets a dialog error
    is not verified (V3, V8).
+7. If the client application aborts the job after a failed attempt, the step
+   is not repeated. The cleanup of rule 5 runs, and the job ends `aborted`
+   with `aborted_by_client`, never with `communication_lost`.
 
 After `MEAS`, the strict rules 3 and 4 stay in force without exception.
 `MEAS` is never repeated, and no step after `MEAS` (status reads, `*ESR?`,
