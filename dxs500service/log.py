@@ -20,12 +20,19 @@ class Log(object):
     def _write(self, level, message, full_message, fields):
         """Write one event to the stream and to GELF."""
         extra = "".join(" %s=%s" % item for item in sorted(fields.items()))
-        self._stream.write("%s %s%s\n" % (_NAMES[level], message, extra))
+        line = "%s %s%s\n" % (_NAMES[level], message, extra)
+        if isinstance(line, unicode):
+            line = line.encode("utf-8")
+        self._stream.write(line)
         if full_message:
             self._stream.write(full_message.rstrip("\n") + "\n")
         self._stream.flush()
         if self._gelf is not None:
-            self._gelf.send(level, message, full_message, **fields)
+            self._gelf.send_fields(level, message, full_message, fields)
+
+    def emit(self, level, message, fields):
+        """Log an event of any level. `fields` (a dict) become extra fields."""
+        self._write(level, message, None, fields)
 
     def info(self, message, full_message=None, **fields):
         """Log an event of level INFO. `fields` become extra fields."""

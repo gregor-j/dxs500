@@ -22,6 +22,14 @@ class GelfSender(object):
 
     def send(self, level, short_message, full_message=None, **fields):
         """Send one message. `fields` become additional GELF fields."""
+        self.send_fields(level, short_message, full_message, fields)
+
+    def send_fields(self, level, short_message, full_message, fields):
+        """Send one message. `fields` (a dict) become additional GELF fields.
+
+        Use this method when the field names come from outside: a name such as
+        `level` cannot collide with an argument.
+        """
         message = {
             "version": "1.1",
             "host": self._host,

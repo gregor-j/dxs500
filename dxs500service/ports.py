@@ -34,13 +34,40 @@ class SubprocessController(object):
         return process is not None and process.poll() is None
 
 
-class PortManager(object):
-    """Know the owner and job of each port. Keep each forwarding process alive."""
+def open_serial(device, line):
+    """Open a serial device exclusively with the line settings of the port."""
+    import serial  # Imported here: only a real port needs pyserial.
 
-    def __init__(self, config, controller, log):
+    return serial.Serial(
+        port=device,
+        baudrate=line["baudrate"],
+        bytesize=line["bytesize"],
+        parity=line["parity"],
+        stopbits=line["stopbits"],
+        timeout=0.05,
+        # XON is evidence for the dialog, not flow control. Never consume it in the driver layer.
+        xonxoff=False,
+        rtscts=False,
+        dsrdtr=False,
+        exclusive=True,
+    )
+
+
+class PortManager(object):
+    """Know the owner and job of each port. Keep each forwarding process alive.
+
+    Port takeover: the first job of a port stops its forwarding process and
+    opens the serial port. The service keeps the port until it stops.
+    """
+
+    def __init__(self, config, controller, log, serial_factory=open_serial):
         self._ports = config["ports"]
         self._controller = controller
         self._log = log
+        self._serial_factory = serial_factory
+        self._serial = {}
+        # Held while a port changes its owner. The supervision must not interfere.
+        self._takeover_lock = threading.Lock()
         self._interval = config["limits"]["supervise_interval_s"]
         self._owner = dict((port_id, OWNER_UNUSED) for port_id in self._ports)
         self._lock = threading.Lock()
@@ -71,6 +98,29 @@ class PortManager(object):
         for port_id in sorted(self._ports):
             if self._owner[port_id] == OWNER_FORWARDING:
                 self._stop_forwarding(port_id)
+        for serial_port in self._serial.values():
+            serial_port.close()
+        self._serial.clear()
+
+    def take_over(self, port_id, trace):
+        """Return the open serial port. On the first call, stop the forwarding process first.
+
+        Only the requested port changes. `trace` receives protocol lines.
+        Raise an exception if the serial port does not open.
+        """
+        with self._takeover_lock:
+            if port_id in self._serial:
+                return self._serial[port_id]
+            if self._owner[port_id] == OWNER_FORWARDING:
+                trace.info("port takeover: stopping the forwarding process")
+                self._stop_forwarding(port_id)
+            port = self._ports[port_id]
+            self._serial[port_id] = self._serial_factory(port["device"], port["line"])
+            with self._lock:
+                self._owner[port_id] = OWNER_SERVICE
+            trace.info("port takeover: the service owns the serial port")
+            self._log.info("port takeover", port=port_id)
+            return self._serial[port_id]
 
     def snapshot(self):
         """Return the owner and job id of every port."""
@@ -108,11 +158,18 @@ class PortManager(object):
 
     def _supervise(self):
         while not self._stopped.wait(self._interval):
-            for port_id in sorted(self._ports):
-                if self._owner[port_id] == OWNER_FORWARDING:
-                    if self._controller.is_running(port_id):
-                        continue
-                    self._log.warning("forwarding process died", port=port_id)
-                    with self._lock:
-                        self._owner[port_id] = OWNER_UNUSED
-                self._start_forwarding(port_id)
+            with self._takeover_lock:
+                self._supervise_once()
+
+    def _supervise_once(self):
+        """Restart each forwarding process that is not running. Skip taken-over ports."""
+        for port_id in sorted(self._ports):
+            if self._owner[port_id] == OWNER_SERVICE:
+                continue
+            if self._owner[port_id] == OWNER_FORWARDING:
+                if self._controller.is_running(port_id):
+                    continue
+                self._log.warning("forwarding process died", port=port_id)
+                with self._lock:
+                    self._owner[port_id] = OWNER_UNUSED
+            self._start_forwarding(port_id)
