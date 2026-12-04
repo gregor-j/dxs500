@@ -163,7 +163,7 @@ operator's language.
 
 | Cause code | State | Meaning |
 | --- | --- | --- |
-| `instrument_not_identified` | `failed` | The `*IDN?` reply is not a DXS500: the service sends nothing more. Or the reply contains bytes outside printable ASCII until the retry limit: the cleanup runs first. |
+| `instrument_not_identified` | `failed` | The `*IDN?` reply is not a DXS500: the service sends no configuration command. For an instrument of the same command family (`SEFELEC`, an XS model), it sends only `GTL` once to give local control back. For an unknown instrument, it sends nothing more. See [job lifecycle](job-lifecycle.md). Or the reply contains bytes outside printable ASCII until the retry limit: the cleanup runs first. |
 | `interlock_open` | `failed` | The safety loop (interlock) is open before, during, or after the test. |
 | `instrument_error` | `failed` | The instrument reports an error before, during, or after the test. |
 | `dialog_error` | `failed` | The event register reports a dialog error before `MEAS` or after the test. |

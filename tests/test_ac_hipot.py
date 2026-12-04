@@ -3,6 +3,7 @@ from __future__ import print_function
 
 from tests.harness import ServiceTestCase
 from tests.simulator import CR, XON, default_replies
+from tests.test_identification import GIVEN_BACK, GTL_COMPLETED, NOT_GIVEN_BACK, SAME_FAMILY, messages_of
 
 PARAMETERS = {
     "parameter_set": 7,
@@ -139,6 +140,18 @@ class AcHipotWorkflowTest(AcHipotTestCase):
         job = self.run_job()
         self.assertEqual("instrument_not_identified", job["cause"])
         self.assertEqual([b"REM", b"*IDN?"], self.sent())
+        self.assertIn(NOT_GIVEN_BACK, messages_of(job))
+
+    def test_same_family_instrument_gets_local_control_back_and_no_configuration(self):
+        replies = hipot_replies()
+        replies[b"*IDN?\n"] = SAME_FAMILY + CR + XON
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "instrument_not_identified"), (job["state"], job["cause"]))
+        self.assertEqual([b"REM", b"*IDN?", b"GTL"], self.sent())
+        messages = messages_of(job)
+        self.assertIn(GIVEN_BACK, messages)
+        self.assertIn(GTL_COMPLETED, messages)
 
     def test_running_test_at_start_is_stopped_and_not_started_again(self):
         self.simulator("port-a").replies = hipot_replies(stb_sequence=(RUNNING,))

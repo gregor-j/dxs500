@@ -3,6 +3,7 @@ from __future__ import print_function
 
 from tests.harness import ServiceTestCase
 from tests.simulator import CR, XON, Dxs500Simulator, default_replies
+from tests.test_identification import NOT_GIVEN_BACK, messages_of
 
 READINESS = {"instrument": "dxs500", "port": "port-a", "type": "readiness", "context": {}}
 RESERVED = ("job_id", "job_type", "port", "measure_instrument", "scope", "facility")
@@ -35,6 +36,7 @@ class ReadinessTest(ServiceTestCase):
         self.assertEqual("instrument_not_identified", job["cause"])
         self.assertIsNone(job["result"])
         self.assertEqual([b"REM", b"*IDN?"], simulator.messages())
+        self.assertIn(NOT_GIVEN_BACK, messages_of(job))
 
     def test_unknown_port_and_instrument_return_404_and_send_nothing(self):
         for body in (dict(READINESS, port="nope"), dict(READINESS, instrument="mgr10")):

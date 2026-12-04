@@ -343,8 +343,7 @@ class JobManager(object):
                     self._poll_interval_s, self._job_timeout_s, job.abort_requested)
             else:
                 result = dxs500.readiness(link, job.set_instrument)
-        except dxs500.NotIdentified as error:
-            protocol.error(str(error))
+        except dxs500.NotIdentified:
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
         except dxs500.Aborted:
             # An abort is not a failure: the operator ended the job on purpose.

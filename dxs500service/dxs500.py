@@ -277,10 +277,16 @@ def decode_status(reply):
     }
 
 
+def _identity_fields(reply):
+    """Return the four fields of a `*IDN?` reply without surrounding whitespace, or None."""
+    fields = [field.strip() for field in reply.split(",")]
+    return fields if len(fields) == 4 else None
+
+
 def parse_identity(reply):
     """Return the identity of a `*IDN?` reply, or None if it does not identify a DXS500."""
-    fields = [field.strip() for field in reply.split(",")]
-    if len(fields) != 4 or MODEL not in fields[1].upper():
+    fields = _identity_fields(reply)
+    if fields is None or MODEL not in fields[1].upper():
         return None
     return {
         "manufacturer": fields[0],
@@ -288,6 +294,22 @@ def parse_identity(reply):
         "serial_number": fields[2],
         "firmware": fields[3],
     }
+
+
+_FAMILY_MODEL = re.compile(r"^[A-Z]*XS[0-9]*", re.IGNORECASE)
+
+
+def is_same_family(reply):
+    """Return True if a `*IDN?` reply identifies an instrument of the DXS500 command family.
+
+    The reply must have exactly four comma-separated fields. Field 1
+    (manufacturer) must contain SEFELEC. Field 2 (model) must match
+    `^[A-Z]*XS[0-9]*` from its start: letters can come before XS, and other
+    characters can follow. Both checks ignore case and surrounding whitespace.
+    """
+    fields = _identity_fields(reply)
+    return (fields is not None and "SEFELEC" in fields[0].upper()
+            and _FAMILY_MODEL.match(fields[1]) is not None)
 
 
 _EVENT_REPLY = re.compile(r"^#H([0-9A-Fa-f]{1,2})$")
@@ -463,6 +485,11 @@ def _identity_reply(reply):
 def identify(link, abort=None):
     """Enter remote mode and return the identity. Raise NotIdentified for another instrument.
 
+    Before it raises NotIdentified, send `GTL` once as a cleanup step to an
+    instrument of the same command family (see is_same_family) to give local
+    control back. A failed `GTL` is not repeated. Send nothing more to an
+    unknown instrument.
+
     If the `*IDN?` reply stays garbled until the retry limit, raise JobFailed
     with `instrument_not_identified`.
     """
@@ -470,7 +497,16 @@ def identify(link, abort=None):
     reply = query_with_retry(link, "*IDN?", CLEANUP_REMOTE, _identity_reply, abort, CAUSE_NOT_IDENTIFIED)
     identity = parse_identity(reply)
     if identity is None:
-        raise NotIdentified("*IDN? reply does not identify a %s: %s" % (MODEL, escape(reply)))
+        message = "*IDN? reply does not identify a %s: %s" % (MODEL, escape(reply))
+        link.trace.error(message)
+        if is_same_family(reply):
+            link.trace.info("same-family instrument: giving local control back with GTL")
+            if not cleanup(link, CLEANUP_REMOTE):
+                link.trace.error("return to local control not confirmed")
+        else:
+            # Do not send GTL to an unknown instrument: its command set is not known.
+            link.trace.warning("unknown instrument: local control not given back, nothing more is sent")
+        raise NotIdentified(message)
     link.trace.info("instrument identified: %s %s, firmware %s" % (
         identity["manufacturer"], identity["model"], identity["firmware"]))
     return identity
