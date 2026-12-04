@@ -19,6 +19,7 @@ CAUSE_DIALOG_ERROR = "dialog_error"
 CAUSE_STATE_UNCLEAR = "state_unclear"
 CAUSE_TEST_RUNNING_AT_START = "test_running_at_start"
 CAUSE_UNVERIFIED_SETTING = "unverified_setting"
+CAUSE_ABORTED_BY_CLIENT = "aborted_by_client"
 
 # Detection modes of `DET`. `OFF` is not allowed: a job needs current monitoring.
 DETECTION_MODES = ("I", "FI", "I+DELTA", "FI+DELTA", "DELTA")
@@ -320,6 +321,12 @@ def final_verdict(link, trace, commands):
     return "pass" if status["pass_indication"] else "fail"
 
 
+def check_abort(link, trace, abort, commands):
+    """If the client application aborted the job, run the cleanup and raise JobFailed (`aborted_by_client`)."""
+    if abort.is_set():
+        _fail(link, trace, CAUSE_ABORTED_BY_CLIENT, "the client application aborted the job", commands)
+
+
 def _check_registers(link, trace, commands):
     """Check interlock, error state, and dialog errors before `MEAS`. Return nothing or raise JobFailed."""
     status = dxs500.decode_status(link.query("*STB?"))
@@ -335,12 +342,14 @@ def _check_registers(link, trace, commands):
         _fail(link, trace, CAUSE_TEST_RUNNING_AT_START, "a test is running before MEAS", commands)
 
 
-def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
+def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     """Run the AC Hipot test and return its result.
 
     Result: `voltage_v`, `current_a`, and the test `verdict` (`pass` or `fail`).
     Raise JobFailed (cleanup done as far as possible), NotIdentified, or
     CommunicationError. The workflow sends `MEAS` exactly once and never repeats it.
+    `abort` is a threading.Event. When it is set, the workflow ends the job with the
+    cause `aborted_by_client`, until the end of the test is known.
     """
     identity = dxs500.identify(link, trace)
     publish_identity(identity)
@@ -351,6 +360,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
               "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
               result=STATE_UNCLEAR_RESULT)
 
+    check_abort(link, trace, abort, ["GTL"])
     link.command("SRQ")
     global_settings, function_settings = configuration_commands(params)
     link.command("CONF")
@@ -362,11 +372,12 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
         link.command(command)
 
     _check_registers(link, trace, ["QUIT", "GTL"])
+    check_abort(link, trace, abort, ["QUIT", "GTL"])
 
     link.command("MEAS")
     trace.info("MEAS sent once; the service never repeats it")
     after_start = ["STOP", "QUIT", "GTL"]
-    _wait_for_end(link, trace, params, poll_interval_s, grace_s, after_start)
+    _wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, after_start)
 
     event = dxs500.decode_event_register(link.query("*ESR?"))
     trace.info("event byte %d" % event["raw"])
@@ -390,11 +401,12 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
     return result
 
 
-def _wait_for_end(link, trace, params, poll_interval_s, grace_s, commands):
+def _wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, commands):
     """Poll the status until the test has ended. Return the last status.
 
     XON, `Z`, and the status byte are separate evidence. A not-running status
     counts as the end only when the test was seen running or a `Z` event arrived.
+    An abort stops the wait between two status reads at once and runs the cleanup.
     """
     total_s = params["rise_time_s"] + params["hold_time_s"] + params["fall_time_s"]
     deadline = time.time() + total_s + grace_s
@@ -402,6 +414,7 @@ def _wait_for_end(link, trace, params, poll_interval_s, grace_s, commands):
     seen_running = False
     idle_polls = 0
     while True:
+        check_abort(link, trace, abort, commands)
         status = dxs500.decode_status(link.query("*STB?"))
         if not status["interlock_closed"]:
             _fail(link, trace, CAUSE_INTERLOCK_OPEN, "the interlock opened during the test", commands)
@@ -420,4 +433,4 @@ def _wait_for_end(link, trace, params, poll_interval_s, grace_s, commands):
                       "the test was neither seen running nor announced by an event", commands)
         if time.time() >= deadline:
             _fail(link, trace, CAUSE_STATE_UNCLEAR, "the test did not end in time", commands)
-        time.sleep(poll_interval_s)
+        abort.wait(poll_interval_s)

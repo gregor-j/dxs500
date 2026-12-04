@@ -4,7 +4,7 @@ The job service runs on the instrument host. It starts the forwarding process
 of each configured port, supervises them, and reports the port state over HTTP.
 This version runs the readiness check, the AC Hipot test (`ac_hipot`), and the
 insulation-resistance measurement (`insulation_resistance`) of the
-DXS500. The abort endpoint follows later.
+DXS500. The client application can abort a running job.
 The service sends nothing to an instrument on its own, also after a restart.
 
 Runtime: Python 2.7.16, pyserial 3.4, and the standard library only. Code must
@@ -66,11 +66,35 @@ The `context` names `id`, `facility`, `scope`, `measure_instrument`, `job_id`,
 reserved.
 
 `GET /api/v1/jobs/{id}?after=<seq>` returns `id`, `type`, `port`, `state`
-(`running`, `completed`, `failed`), `cause`, `result`, `parameters`,
+(`running`, `completed`, `failed`, `aborted`), `cause`, `result`, `parameters`,
 `instrument` (the identity), and `lines`: the protocol lines with a sequence
 number greater than `after` (default 0). Each line has `seq`, `timestamp`
 (UTC), `level`, and an English `message`. An unknown id returns 404. The last
 job of a port stays available until the next job starts on that port.
+
+`POST /api/v1/jobs/{id}/abort` aborts a job, for example when the operator
+pushes the abort button or closes the window of the client application. The
+service does not read a request body. The response is 200 with the current job
+status, as for `GET /api/v1/jobs/{id}`. The job can still be `running`: poll its
+status until it ends. An unknown id returns 404. Abort on a job that has ended
+changes nothing and returns its status.
+
+The abort has an effect on a measurement job until the service knows the end of
+the test:
+
+- Before `MEAS`, the service sends no more configuration and no `MEAS`. It
+  sends `GTL` after the identification, or `QUIT` and `GTL` after the
+  configuration.
+- After `MEAS`, the service sends `STOP` at once, also within the
+  `status_poll_interval_s` wait. Then it sends `QUIT` and `GTL`.
+
+The job ends `aborted` with the cause `aborted_by_client`. The service reports
+each failed cleanup step, as after an error. When the end of the test is known
+before the abort, the job ends normally with its result. A readiness check
+always runs to its end.
+
+Without an abort, a job runs to its end, also when the client application stops
+reading the job status. There is no heartbeat timeout.
 
 The result of a readiness check has the `identity` (`manufacturer`, `model`,
 `serial_number`, `firmware`) and the decoded `status` byte (`raw` and one flag
@@ -133,8 +157,8 @@ effective `parameters`. The protocol records that the mains frequency was not
 set or checked.
 
 More cause codes: `interlock_open`, `instrument_error`, `dialog_error`,
-`state_unclear` (no valid test evidence, or `MEAS?` not readable), and
-`test_running_at_start`. After an error, the service runs the cleanup as long as
+`state_unclear` (no valid test evidence, or `MEAS?` not readable),
+`test_running_at_start`, and `aborted_by_client` (the job state is `aborted`). After an error, the service runs the cleanup as long as
 the dialog is synchronized. It reports each failed cleanup step. The job
 ends when the test has not ended `job_timeout_s` seconds after the planned
 rise, hold, and fall times.

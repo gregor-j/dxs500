@@ -128,12 +128,16 @@ class ServiceTestCase(unittest.TestCase):
     """Base class: one running service per test."""
 
     restart_count = 0
+    # Seconds between status reads while a test runs; None keeps the default of make_config.
+    status_poll_interval_s = None
 
     def setUp(self):
         """Start the service with a fake controller."""
         self.gelf = GelfReceiver()
         self.controller = FakeController()
         self.config = make_config(self.gelf.port)
+        if self.status_poll_interval_s is not None:
+            self.config["limits"]["status_poll_interval_s"] = self.status_poll_interval_s
         # One simulator per serial device. `opened` records each open call (device, line).
         self.simulators = dict(
             (port["device"], Dxs500Simulator()) for port in self.config["ports"].values()
