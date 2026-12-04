@@ -4,6 +4,7 @@ from __future__ import print_function
 
 import json
 import threading
+import time
 import urllib2
 
 from tests.test_abort import AbortClient, AcHipotJob, GatedReplies, InsulationResistanceJob, messages
@@ -179,6 +180,39 @@ class ShutdownTimeoutTest(StopClient, AcHipotJob):
         self.assertLess(order.index("shutdown timeout"), order.index("service stop"))
         stops = sorted(c[1] for c in self.controller.calls if c[0] == "stop")
         self.assertEqual(["port-a", "port-b"], stops)
+
+
+class RepeatedStopTest(StopClient, AcHipotJob):
+    """A second stop request while the service stops, as from a second signal."""
+
+    def test_second_stop_is_logged_and_does_not_shorten_the_wait(self):
+        job_id, gated = self.start_gated(self.replies(), b"CONF\n")
+        first = self.stop_in_background()
+        self.wait_for_line(job_id, STOP_REQUESTED)
+        second = self.stop_in_background()
+        second.join(3.0)
+        self.assertFalse(second.is_alive())
+        event = self.gelf.wait_for("stop request ignored: the service is stopping")
+        self.assertIsNotNone(event)
+        self.assertEqual(4, event["level"])
+        # The first stop still waits for the job.
+        self.assertTrue(first.is_alive())
+        self.assertEqual("running", self.get("/api/v1/jobs/" + job_id)[1]["state"])
+        self.assertIsNone(self.gelf.wait_for("service stop", timeout=0.2))
+        gated.opened.set()
+        self.assert_stop_completes(first)
+        self.assert_ended(job_id, "aborted", "service_stopping")
+
+
+class StopWithoutRunningJobsTest(StopClient, AcHipotJob):
+    shutdown_timeout_s = 30.0
+
+    def test_stop_does_not_wait_for_the_timeout(self):
+        self.assertEqual("completed", self.run_readiness()["state"])
+        started = time.time()
+        self.assert_stop_completes(self.stop_in_background())
+        self.assertLess(time.time() - started, 3.0)
+        self.assertIsNone(self.gelf.wait_for("stop request ignored: the service is stopping", timeout=0.2))
 
 
 class RunningTestScenarios(StopClient):
