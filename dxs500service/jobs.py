@@ -8,13 +8,12 @@ import time
 import traceback
 import uuid
 
-from dxs500service import ac_hipot, dxs500, log as log_module
+from dxs500service import ac_hipot, dxs500, insulation_resistance, log as log_module
 
 INSTRUMENT = "dxs500"
 TYPE_READINESS = "readiness"
 TYPE_AC_HIPOT = "ac_hipot"
-# Job types of the API that this version does not run yet.
-_FUTURE_TYPES = ("insulation_resistance",)
+TYPE_INSULATION_RESISTANCE = "insulation_resistance"
 # Seconds between status reads while a test runs, unless the configuration sets it.
 DEFAULT_POLL_INTERVAL_S = 0.5
 
@@ -185,11 +184,12 @@ class JobManager(object):
         if job_type == TYPE_AC_HIPOT:
             parameters, parameter_errors = ac_hipot.validate(request.get("parameters"))
             errors.extend(parameter_errors)
-        elif job_type in _FUTURE_TYPES:
-            errors.append({"field": "type", "message": "job type %s is not supported yet" % job_type})
+        elif job_type == TYPE_INSULATION_RESISTANCE:
+            parameters, parameter_errors = insulation_resistance.validate(request.get("parameters"))
+            errors.extend(parameter_errors)
         elif job_type != TYPE_READINESS:
-            errors.append({"field": "type", "message": "must be one of: %s, %s" % (
-                TYPE_READINESS, TYPE_AC_HIPOT)})
+            errors.append({"field": "type", "message": "must be one of: %s, %s, %s" % (
+                TYPE_READINESS, TYPE_AC_HIPOT, TYPE_INSULATION_RESISTANCE)})
         context = request.get("context", {})
         errors.extend(_check_context(context))
         if errors:
@@ -258,6 +258,10 @@ class JobManager(object):
         try:
             if job.type == TYPE_AC_HIPOT:
                 result = ac_hipot.run(
+                    link, protocol, job.parameters, job.set_instrument,
+                    self._poll_interval_s, self._job_timeout_s)
+            elif job.type == TYPE_INSULATION_RESISTANCE:
+                result = insulation_resistance.run(
                     link, protocol, job.parameters, job.set_instrument,
                     self._poll_interval_s, self._job_timeout_s)
             else:
