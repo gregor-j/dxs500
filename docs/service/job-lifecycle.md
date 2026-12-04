@@ -121,7 +121,7 @@ blockers are in
 ## Errors and cleanup
 
 After an error, the service runs the cleanup while the dialog stays
-synchronized. One exception is a [known limitation](#known-limitation-malformed-status-or-event-reply-after-meas).
+synchronized.
 
 | Position of the error | Cleanup |
 | --- | --- |
@@ -129,23 +129,19 @@ synchronized. One exception is a [known limitation](#known-limitation-malformed-
 | Inside a menu (`CONF`, `HIP`, `MEG`), or after a failed menu command | `QUIT`, `GTL` |
 | After `MEAS` | `STOP`, `QUIT`, `GTL` |
 
+After `MEAS`, a reply to `*STB?` (status polling or test verdict) or to
+`*ESR?` can arrive complete, but in a format that the service cannot decode.
+The dialog then stays synchronized. The service runs the cleanup `STOP`,
+`QUIT`, `GTL`, and the job ends with `communication_lost`. A malformed `MEAS?`
+reply also runs the cleanup, and the job ends with `state_unclear`. The
+service does not repeat the query.
+
 A cleanup step is never repeated. The protocol reports each failed cleanup
 step, and the cleanup stops at the first failure. If framing is lost (for
 example after a timeout after `MEAS`), the service sends nothing more. It does
 not send blindly. The job then ends with `communication_lost` or
 `state_unclear`, and the instrument state is uncertain. Follow the
 manufacturer's procedures at the instrument.
-
-### Known limitation: malformed status or event reply after `MEAS`
-
-After `MEAS`, the service can receive a complete reply to `*STB?` (status
-polling or final verdict) or to `*ESR?` that it cannot decode. The dialog then
-stays synchronized, but the service does not run the cleanup. It sends no
-`STOP`, `QUIT`, or `GTL`. The job ends in state `failed` with the cause
-`communication_lost`. This applies to `ac_hipot` and to
-`insulation_resistance`. The test can still run, and the instrument can stay
-in remote mode. Follow the manufacturer's procedures at the instrument. This
-limitation is tracked in [issue #25](https://github.com/gregor-j/dxs500/issues/25).
 
 ## Abort
 

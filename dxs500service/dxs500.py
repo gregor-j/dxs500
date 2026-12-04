@@ -322,6 +322,22 @@ def abort_job(link, commands):
     raise Aborted()
 
 
+def query_after_meas(link, text, cleanup_commands, parse):
+    """Send a query after MEAS once. Return the reply that `parse(reply)` decoded.
+
+    A query after MEAS is never repeated. If the reply is complete but
+    `parse` cannot decode it, the dialog stays synchronized: run
+    `cleanup_commands`, then raise JobFailed with `communication_lost`. A lost
+    reply or lost framing raises CommunicationError, and nothing more is sent.
+    """
+    reply = link.query(text)
+    try:
+        return parse(reply)
+    except CommunicationError as error:
+        fail(link, CAUSE_COMMUNICATION_LOST, "step %s failed after MEAS (%s): %s" % (text, error.kind, error),
+             cleanup_commands)
+
+
 def retry_before_meas(link, name, exchange, cleanup_commands, abort=None,
                       malformed_cause=CAUSE_COMMUNICATION_LOST):
     """Run one step before MEAS and repeat it a bounded number of times.

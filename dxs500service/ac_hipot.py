@@ -285,7 +285,7 @@ def final_verdict(link, commands):
     reports no error, and no test runs. The status byte from the end of the
     test can be stale after an interlock change.
     """
-    status = dxs500.decode_status(link.query("*STB?"))
+    status = dxs500.query_after_meas(link, "*STB?", commands, dxs500.decode_status)
     if not status["interlock_closed"]:
         dxs500.fail(link, CAUSE_INTERLOCK_OPEN, "the interlock opened after the test", commands)
     if status["instrument_error"]:
@@ -367,7 +367,7 @@ def run(link, params, publish_identity, poll_interval_s, grace_s, abort):
     after_start = dxs500.CLEANUP_TEST
     _wait_for_end(link, params, poll_interval_s, grace_s, abort, after_start)
 
-    event = dxs500.decode_event_register(link.query("*ESR?"))
+    event = dxs500.query_after_meas(link, "*ESR?", after_start, dxs500.decode_event_register)
     link.trace.info("event byte %d" % event["raw"])
     if event["dialog_error_command"] or event["dialog_error_range_or_context"]:
         dxs500.fail(link, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", after_start)
@@ -403,7 +403,7 @@ def _wait_for_end(link, params, poll_interval_s, grace_s, abort, commands):
     idle_polls = 0
     while True:
         check_abort(link, abort, commands)
-        status = dxs500.decode_status(link.query("*STB?"))
+        status = dxs500.query_after_meas(link, "*STB?", commands, dxs500.decode_status)
         if not status["interlock_closed"]:
             dxs500.fail(link, CAUSE_INTERLOCK_OPEN, "the interlock opened during the test", commands)
         if status["instrument_error"]:

@@ -114,6 +114,34 @@ class SafeEndTests(object):
         self.assertEqual(b"*STB?", self.sent()[-1])
         self.assertEqual(1, self.sent().count(b"MEAS"))
 
+    def test_malformed_status_reply_during_the_test_runs_the_cleanup(self):
+        replies = self.replies()
+        # A complete reply with the end byte and XON: the dialog stays synchronized.
+        replies[b"*STB?\n"] = [stb(IDLE), stb(IDLE), stb(RUNNING), b"#HXY\r\x11"]
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "communication_lost"), (job["state"], job["cause"]))
+        self.assertEqual([b"*STB?", b"STOP", b"QUIT", b"GTL"], self.tail(4))
+        self.assertEqual(1, self.sent().count(b"MEAS"))
+
+    def test_malformed_event_reply_after_the_test_runs_the_cleanup(self):
+        replies = self.replies()
+        replies[b"*ESR?\n"] = [b"#H80\r\x11", b"garbage\r\x11"]
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "communication_lost"), (job["state"], job["cause"]))
+        self.assertEqual([b"*ESR?", b"STOP", b"QUIT", b"GTL"], self.tail(4))
+        self.assertNotIn(b"MEAS?", self.sent())
+
+    def test_malformed_status_reply_for_the_verdict_runs_the_cleanup(self):
+        replies = self.replies()
+        replies[b"*STB?\n"] = [stb(IDLE), stb(IDLE), stb(RUNNING), stb(ENDED_PASS), b"#H\r\x11"]
+        self.simulator("port-a").replies = replies
+        job = self.run_job()
+        self.assertEqual(("failed", "communication_lost"), (job["state"], job["cause"]))
+        self.assertIsNone(job["result"])
+        self.assertEqual([b"MEAS?", b"*STB?", b"STOP", b"QUIT", b"GTL"], self.tail(5))
+
     def test_lost_reply_to_the_measurement_query_sends_nothing_more(self):
         replies = self.replies()
         replies[b"MEAS?\n"] = b""

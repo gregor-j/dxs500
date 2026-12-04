@@ -198,7 +198,7 @@ def run(link, params, publish_identity, poll_interval_s, grace_s, abort):
     after_start = dxs500.CLEANUP_TEST
     ac_hipot._wait_for_end(link, params, poll_interval_s, grace_s, abort, after_start)
 
-    event = dxs500.decode_event_register(link.query("*ESR?"))
+    event = dxs500.query_after_meas(link, "*ESR?", after_start, dxs500.decode_event_register)
     link.trace.info("event byte %d" % event["raw"])
     if event["dialog_error_command"] or event["dialog_error_range_or_context"]:
         dxs500.fail(link, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", after_start)
