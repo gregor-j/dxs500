@@ -170,7 +170,7 @@ operator's language.
 | `communication_lost` | `failed` | Timeout, incomplete or malformed reply, or stray bytes after `MEAS`; the same before `MEAS` when the retry limit is reached or the line does not become quiet; a read or write error of the serial port; or an internal error of the service. |
 | `state_unclear` | `failed` | The service cannot establish the end of the test or its result: no evidence of a running test, the test did not end in time, a test runs again after the end, or the `MEAS?` reply is not readable. Do not trust any value. |
 | `test_running_at_start` | `failed` | A test runs before the service sends `MEAS`, for example after a service crash. The service starts no test. When the first `*STB?` of the job finds the test, the service sends `STOP`, `QUIT`, `GTL`, and the `result` is `{"state_unclear": true, "message": "..."}`. |
-| `port_unavailable` | `failed` | The serial port does not open. |
+| `port_unavailable` | `failed` | The port takeover failed: the forwarding process of the port still runs after the stop, or the serial port does not open. The service sent nothing to the instrument. |
 | `aborted_by_client` | `aborted` | The client application aborted the job. |
 
 A blocked setting has the cause `unverified_setting` only in a 400 response.

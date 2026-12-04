@@ -39,16 +39,33 @@ and the service do not stop a job.
 When the first job for a port arrives, the service:
 
 1. runs the stop command of the port's forwarding process, if the forwarding
-   process owns the port;
-2. opens the serial port exclusively with the configured line settings;
-3. records `port takeover` in the protocol and in the log.
+   process owns the port. Then it ends the forwarding process that it started
+   itself, if that process still runs;
+2. makes sure that its forwarding process no longer runs;
+3. opens the serial port exclusively with the configured line settings;
+4. records `port takeover` in the protocol and in the log.
 
 The service keeps the port until the service stops. The health endpoint then
 shows the owner `service`. The service does not start the forwarding process
 of that port again while it runs. The forwarding processes of other ports stay
 untouched. A port that no job asks for is never opened by the service.
 
-If the serial port does not open, the job ends with `port_unavailable`.
+A failed stop command is a warning in the protocol and in the log
+(`forwarding process stop failed`). It does not stop the takeover if the
+forwarding process has ended.
+
+The service never opens a serial port while the forwarding process that it
+started itself still runs: two readers on one serial port take each other's
+bytes. The service cannot see a forwarding process that a crashed service left
+behind; only the stop command can end it. If the forwarding process still runs
+after the stop, the job ends with `port_unavailable` and the service sends
+nothing to the instrument. The protocol and the log
+(`port takeover failed`) tell the reason. The forwarding process keeps the
+port, supervision continues, and the next job for the port tries the takeover
+again.
+
+If the serial port does not open, the job ends with `port_unavailable`. The
+port is then `unused`, and supervision starts the forwarding process again.
 
 ## Workflows
 

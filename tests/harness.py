@@ -61,12 +61,21 @@ class GelfReceiver(object):
 
 
 class FakeController(object):
-    """Record forwarding-process calls. A test can make a process die."""
+    """Record forwarding-process calls. A test can make a process die or a stop fail.
+
+    - `failing_starts`: ports whose start raises.
+    - `stop_errors`: port -> text that stop returns, as if the stop command failed.
+    - `raising_stops`: ports whose stop raises (after the process ended, unless survives_stop).
+    - `survives_stop`: ports whose process keeps running after stop.
+    """
 
     def __init__(self):
         self.calls = []
         self.running = {}
         self.failing_starts = set()
+        self.stop_errors = {}
+        self.raising_stops = set()
+        self.survives_stop = set()
         self._lock = threading.Lock()
 
     def start(self, port_id, command):
@@ -78,10 +87,14 @@ class FakeController(object):
             self.running[port_id] = True
 
     def stop(self, port_id, command):
-        """Record a stop call."""
+        """Record a stop call. Return None or the error text of the stop command."""
         with self._lock:
             self.calls.append(("stop", port_id, list(command or [])))
-            self.running[port_id] = False
+            if port_id not in self.survives_stop:
+                self.running[port_id] = False
+            if port_id in self.raising_stops:
+                raise OSError("cannot stop")
+            return self.stop_errors.get(port_id)
 
     def is_running(self, port_id):
         """Return whether the fake process runs."""

@@ -4,34 +4,83 @@ from __future__ import print_function
 
 import subprocess
 import threading
+import time
 
 OWNER_FORWARDING = "forwarding_process"
 OWNER_SERVICE = "service"
 OWNER_UNUSED = "unused"
 
 
+class TakeoverFailed(Exception):
+    """The forwarding process of the port still runs. The service must not open the serial port."""
+
+
 class SubprocessController(object):
     """Start and stop forwarding processes as operating-system processes."""
 
-    def __init__(self):
+    # Seconds to wait for each stop stage: stop command, terminate(), kill().
+    TIMEOUT_S = 5.0
+
+    def __init__(self, timeout_s=TIMEOUT_S):
+        """Use `timeout_s` seconds per stop stage. Only tests set another value."""
         self._processes = {}
+        self._timeout_s = timeout_s
 
     def start(self, port_id, command):
         """Start the forwarding process of a port."""
         self._processes[port_id] = subprocess.Popen(command, close_fds=True)
 
     def stop(self, port_id, command):
-        """Run the configured stop command. Then end the process if it still runs."""
-        subprocess.call(command)
-        process = self._processes.pop(port_id, None)
-        if process is not None and process.poll() is None:
-            process.terminate()
-            process.wait()
+        """Run the stop command. Then end the forwarding process that this controller started.
+
+        The own process is ended also when the stop command fails. Return None,
+        or a text that tells why the stop command failed. If the own process
+        still runs after kill(), the controller keeps its handle: `is_running`
+        then returns True.
+        """
+        error = self._run_stop_command(command)
+        process = self._processes.get(port_id)
+        if process is not None:
+            for end in (process.terminate, process.kill):
+                if process.poll() is not None:
+                    break
+                end()
+                _wait(process, self._timeout_s)
+            if process.poll() is not None:
+                del self._processes[port_id]
+        return error
+
+    def _run_stop_command(self, command):
+        """Run the stop command. Kill it if it hangs. Return None or the reason of a failure."""
+        try:
+            stopper = subprocess.Popen(command, close_fds=True)
+        except Exception as error:
+            return "cannot run the stop command: %s" % error
+        if not _wait(stopper, self._timeout_s):
+            stopper.kill()
+            stopper.wait()
+            return "the stop command timed out after %g s" % self._timeout_s
+        if stopper.returncode != 0:
+            return "the stop command ended with exit code %d" % stopper.returncode
+        return None
 
     def is_running(self, port_id):
         """Return True if the forwarding process of the port still runs."""
         process = self._processes.get(port_id)
         return process is not None and process.poll() is None
+
+
+def _wait(process, timeout_s):
+    """Wait up to `timeout_s` seconds for a process to end. Return True if it ended.
+
+    Python 2.7 has no timeout for Popen.wait(), so poll.
+    """
+    deadline = time.time() + timeout_s
+    while process.poll() is None:
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 def open_serial(device, line):
@@ -106,14 +155,21 @@ class PortManager(object):
         """Return the open serial port. On the first call, stop the forwarding process first.
 
         Only the requested port changes. `trace` receives protocol lines.
-        Raise an exception if the serial port does not open.
+        Raise TakeoverFailed if the forwarding process still runs after the
+        stop: the port owner then stays `forwarding_process`. Raise another
+        exception if the serial port does not open.
         """
         with self._takeover_lock:
             if port_id in self._serial:
                 return self._serial[port_id]
             if self._owner[port_id] == OWNER_FORWARDING:
                 trace.info("port takeover: stopping the forwarding process")
-                self._stop_forwarding(port_id)
+                if not self._stop_forwarding(port_id, trace):
+                    # Two readers on one serial port steal each other's data. Never open it now.
+                    reason = "the forwarding process still runs"
+                    trace.error("port takeover failed: " + reason)
+                    self._log.error("port takeover failed", port=port_id, error=reason)
+                    raise TakeoverFailed(reason)
             port = self._ports[port_id]
             self._serial[port_id] = self._serial_factory(port["device"], port["line"])
             with self._lock:
@@ -146,15 +202,28 @@ class PortManager(object):
         self._log.info("forwarding process started", port=port_id)
         return True
 
-    def _stop_forwarding(self, port_id):
+    def _stop_forwarding(self, port_id, trace=None):
+        """Stop the forwarding process of a port. Return True if it no longer runs.
+
+        A failed stop command is only a warning: the controller still ends its
+        own process. Only a process that still runs keeps the owner unchanged.
+        `trace` (optional) receives protocol lines.
+        """
         command = self._ports[port_id]["forwarding"]["stop"]
         try:
-            self._controller.stop(port_id, command)
-        except Exception as error:
-            self._log.error("forwarding process stop failed", port=port_id, error=str(error))
+            error = self._controller.stop(port_id, command)
+        except Exception as exception:
+            error = str(exception) or exception.__class__.__name__
+        if error:
+            self._log.warning("forwarding process stop failed", port=port_id, error=error)
+            if trace is not None:
+                trace.warning("port takeover: the forwarding process stop failed: %s" % error)
+        if self._controller.is_running(port_id):
+            return False
         with self._lock:
             self._owner[port_id] = OWNER_UNUSED
         self._log.info("forwarding process stopped", port=port_id)
+        return True
 
     def _supervise(self):
         while not self._stopped.wait(self._interval):
