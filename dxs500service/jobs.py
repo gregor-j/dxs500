@@ -23,7 +23,7 @@ STATE_FAILED = "failed"
 STATE_ABORTED = "aborted"
 
 CAUSE_NOT_IDENTIFIED = "instrument_not_identified"
-CAUSE_COMMUNICATION_LOST = "communication_lost"
+CAUSE_COMMUNICATION_LOST = dxs500.CAUSE_COMMUNICATION_LOST
 CAUSE_PORT_UNAVAILABLE = "port_unavailable"
 
 # GELF fields that the service sets itself. A job context cannot use these names.
@@ -179,6 +179,7 @@ class JobManager(object):
         self._ports = ports
         self._log = log
         self._timeout_s = config["limits"]["command_timeout_s"]
+        self._max_retries = config["limits"]["max_retries"]
         self._job_timeout_s = config["limits"]["job_timeout_s"]
         self._poll_interval_s = config["limits"].get("status_poll_interval_s", DEFAULT_POLL_INTERVAL_S)
         self._lock = threading.Lock()
@@ -288,7 +289,7 @@ class JobManager(object):
             protocol.error("cannot open the serial port: %s" % error)
             job.finish(STATE_FAILED, CAUSE_PORT_UNAVAILABLE)
             return
-        link = dxs500.Link(serial_port, protocol, self._timeout_s)
+        link = dxs500.Link(serial_port, protocol, self._timeout_s, max_retries=self._max_retries)
         try:
             if job.type == TYPE_AC_HIPOT:
                 result = ac_hipot.run(

@@ -131,11 +131,11 @@ class ReadinessTest(ServiceTestCase):
             lambda: self.get("/api/v1/health")[1]["ports"]["port-a"]["job_id"] == job_id))
         self.assertEqual(409, self.post("/api/v1/jobs", READINESS)[0])
         self.assertTrue(self.wait_until(
-            lambda: self.get("/api/v1/jobs/" + job_id)[1]["state"] == "failed", timeout=5))
+            lambda: self.get("/api/v1/jobs/" + job_id)[1]["state"] == "failed", timeout=10))
         job = self.get("/api/v1/jobs/" + job_id)[1]
         self.assertEqual("communication_lost", job["cause"])
-        # Framing is lost: the service sends nothing blindly after the timeout.
-        self.assertEqual([b"REM", b"*IDN?"], simulator.messages())
+        # The step is repeated up to max_retries (2) times, then the cleanup runs.
+        self.assertEqual([b"REM", b"*IDN?", b"*IDN?", b"*IDN?", b"GTL"], simulator.messages())
         self.assertIsNone(self.get("/api/v1/health")[1]["ports"]["port-a"]["job_id"])
 
     def test_unopenable_port_fails_with_port_unavailable(self):

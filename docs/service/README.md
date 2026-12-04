@@ -22,7 +22,7 @@ One JSON file defines all deployment values. The repository contains only
 | `ports.<id>.forwarding` | `start` and `stop`: forwarding command as a list of strings |
 | `http` | `host` and `port` to listen on |
 | `gelf` | `host`, `port`, and `facility` of the central log server |
-| `limits` | `max_retries`, `command_timeout_s`, `job_timeout_s`, `supervise_interval_s`, and optional `status_poll_interval_s` (seconds between status reads while a test runs; default 0.5) |
+| `limits` | `max_retries` (how often a failed step before `MEAS` is repeated, 0-100; see [Bounded retry](#bounded-retry-before-meas)), `command_timeout_s`, `job_timeout_s`, `supervise_interval_s`, and optional `status_poll_interval_s` (seconds between status reads while a test runs; default 0.5) |
 
 A missing or invalid file stops the start-up. The service logs the cause to
 standard error (and to GELF when the file gives a GELF setting) and exits with
@@ -104,9 +104,23 @@ per STB bit).
 
 Cause codes of this version: `instrument_not_identified` (the reply of `*IDN?`
 is not a DXS500; the service sends nothing more), `communication_lost`
-(timeout, incomplete or malformed reply, or stray traffic; the service sends
-nothing blindly afterwards), and `port_unavailable` (the serial port does not
-open).
+(timeout, incomplete or malformed reply, or stray traffic after `MEAS`, or
+before `MEAS` when the retry limit is reached; the service sends nothing
+blindly afterwards), and `port_unavailable` (the serial port does not open).
+
+## Bounded retry before `MEAS`
+
+Every step before `MEAS` (also each step of a readiness check) is repeated up
+to `limits.max_retries` times after a timeout, an incomplete or malformed
+reply, or stray bytes. Before each repetition, the service reads and logs all
+pending bytes until the line is quiet; only then is the dialog synchronized
+again. The protocol has one line for each failed attempt, for the new
+synchronization, and for each repetition. When the limit is reached, or the
+line does not become quiet within `command_timeout_s`, the job ends with
+`communication_lost`. If the line is quiet, the cleanup runs first: `QUIT`
+inside a menu, then `GTL`. `MEAS` and every step after `MEAS` are never
+repeated. The rules and the open blockers V1 and V3 are in
+[safety and recovery](../device/safety-and-recovery.md#bounded-retry-before-meas).
 
 ## AC Hipot job
 

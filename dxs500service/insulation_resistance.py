@@ -183,7 +183,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     """
     identity = dxs500.identify(link, trace)
     publish_identity(identity)
-    status = dxs500.decode_status(link.query("*STB?"))
+    status = dxs500.query_before_meas(link, trace, "*STB?", ["GTL"], dxs500.decode_status)
     if status["test_running"]:
         ac_hipot._fail(link, trace, CAUSE_TEST_RUNNING_AT_START,
                        "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
@@ -214,5 +214,5 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
         "verdict": ac_hipot.final_verdict(link, trace, after_start),
     }
     trace.info("measured %g ohm; test verdict %s" % (result["resistance_ohm"], result["verdict"]))
-    ac_hipot.cleanup(link, trace, after_start)
+    dxs500.cleanup(link, trace, after_start)
     return result

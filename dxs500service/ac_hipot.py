@@ -278,28 +278,10 @@ def configuration_commands(params):
     return global_settings, function_settings
 
 
-def cleanup(link, trace, commands):
-    """Send the cleanup commands while the dialog stays synchronized.
-
-    Report each failed step. Stop at the first failure: the service sends
-    nothing blindly when framing is lost. Return True only if the instrument
-    acknowledged every step. A step that was only sent is not a success.
-    """
-    for command in commands:
-        try:
-            link.command(command)
-        except dxs500.CommunicationError as error:
-            trace.error("cleanup step %s failed (%s): %s; output state is uncertain" % (
-                command, error.kind, error))
-            return False
-    trace.info("cleanup completed: %s" % ", ".join(commands))
-    return True
-
-
 def _fail(link, trace, cause, message, commands, result=None):
     """Run the cleanup, then raise JobFailed. `result` states the outcome, if it is known."""
     trace.error(message)
-    cleanup(link, trace, commands)
+    dxs500.cleanup(link, trace, commands)
     raise dxs500.JobFailed(cause, message, result)
 
 
@@ -324,7 +306,7 @@ def check_abort(link, trace, abort, commands):
     """If the client application aborted the job, run the cleanup `commands` and raise Aborted."""
     if abort.is_set():
         trace.warning("the client application aborted the job")
-        cleanup(link, trace, commands)
+        dxs500.cleanup(link, trace, commands)
         raise dxs500.Aborted()
 
 
@@ -339,7 +321,11 @@ def configure(link, trace, abort, function, settings):
     in_menu = False
     for command in ["SRQ", "CONF"] + global_settings + ["QUIT", function] + function_settings:
         check_abort(link, trace, abort, ["QUIT", "GTL"] if in_menu else ["GTL"])
-        link.command(command)
+        # A failed CONF or function command can have taken effect, so its
+        # cleanup also leaves the menu. If a repeated context command causes a
+        # dialog error, the register check before MEAS ends the job.
+        step_cleanup = ["QUIT", "GTL"] if in_menu or command in ("CONF", function) else ["GTL"]
+        dxs500.command_before_meas(link, trace, command, step_cleanup)
         if command in ("CONF", function):
             in_menu = True
         elif command == "QUIT":
@@ -349,8 +335,8 @@ def configure(link, trace, abort, function, settings):
 
 def _check_registers(link, trace, commands):
     """Check interlock, error state, and dialog errors before `MEAS`. Return nothing or raise JobFailed."""
-    status = dxs500.decode_status(link.query("*STB?"))
-    event = dxs500.decode_event_register(link.query("*ESR?"))
+    status = dxs500.query_before_meas(link, trace, "*STB?", commands, dxs500.decode_status)
+    event = dxs500.query_before_meas(link, trace, "*ESR?", commands, dxs500.decode_event_register)
     trace.info("status byte %d, event byte %d" % (status["raw"], event["raw"]))
     if event["dialog_error_command"] or event["dialog_error_range_or_context"]:
         _fail(link, trace, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", commands)
@@ -374,7 +360,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     identity = dxs500.identify(link, trace)
     publish_identity(identity)
     trace.warning(FREQUENCY_NOTE)
-    status = dxs500.decode_status(link.query("*STB?"))
+    status = dxs500.query_before_meas(link, trace, "*STB?", ["GTL"], dxs500.decode_status)
     if status["test_running"]:
         _fail(link, trace, CAUSE_TEST_RUNNING_AT_START,
               "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
@@ -407,7 +393,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     }
     trace.info("measured %g V, %g A; test verdict %s" % (
         result["voltage_v"], result["current_a"], result["verdict"]))
-    cleanup(link, trace, after_start)
+    dxs500.cleanup(link, trace, after_start)
     return result
 
 
