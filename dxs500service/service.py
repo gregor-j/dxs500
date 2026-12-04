@@ -10,7 +10,7 @@ import threading
 import traceback
 
 from dxs500service import config as config_module
-from dxs500service import gelf, log as log_module, ports, server
+from dxs500service import gelf, jobs, log as log_module, ports, server
 
 EXIT_CRASH = 1
 EXIT_CONFIG = 2
@@ -25,16 +25,19 @@ def make_log(config, stream=None):
 
 
 class Service(object):
-    """The service. It owns the port manager and the HTTP server."""
+    """The service. It owns the port manager, the job manager, and the HTTP server."""
 
-    def __init__(self, config, controller=None, restart_count=0, log=None):
+    def __init__(self, config, controller=None, restart_count=0, log=None, serial_factory=None):
         self.config = config
         self._restart_count = restart_count
         self._log = log or make_log(config)
         self._controller = controller or ports.SubprocessController()
-        self._ports = ports.PortManager(config, self._controller, self._log)
+        self._ports = ports.PortManager(
+            config, self._controller, self._log, serial_factory or ports.open_serial
+        )
+        self._jobs = jobs.JobManager(config, self._ports, self._log)
         self._server = server.make_server(
-            config["http"]["host"], config["http"]["port"], self._ports
+            config["http"]["host"], config["http"]["port"], self._ports, self._jobs
         )
         self.http_port = self._server.server_address[1]
         self._stopped = False
@@ -54,6 +57,7 @@ class Service(object):
         self._stopped = True
         self._server.shutdown()
         self._server.server_close()
+        self._jobs.stop()
         self._ports.stop()
         self._log.info("service stop")
 

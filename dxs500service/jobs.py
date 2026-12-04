@@ -1,0 +1,269 @@
+# -*- coding: utf-8 -*-
+"""Jobs: one task per port, its state, its protocol, and its log messages."""
+from __future__ import print_function
+
+import re
+import threading
+import time
+import traceback
+import uuid
+
+from dxs500service import dxs500, log as log_module
+
+INSTRUMENT = "dxs500"
+TYPE_READINESS = "readiness"
+# Job types of the API that this version does not run yet.
+_FUTURE_TYPES = ("ac_hipot", "insulation_resistance")
+
+STATE_RUNNING = "running"
+STATE_COMPLETED = "completed"
+STATE_FAILED = "failed"
+
+CAUSE_NOT_IDENTIFIED = "instrument_not_identified"
+CAUSE_COMMUNICATION_LOST = "communication_lost"
+CAUSE_PORT_UNAVAILABLE = "port_unavailable"
+
+# GELF fields that the service sets itself. A job context cannot use these names.
+_RESERVED_FIELDS = frozenset([
+    "id", "facility", "scope", "measure_instrument", "job_id", "job_type",
+    "port", "service_version", "host", "direction", "raw",
+])
+_FIELD_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+class UnknownTarget(Exception):
+    """The instrument or the port is not known (HTTP 404)."""
+
+
+class InvalidJob(Exception):
+    """The job request is not valid (HTTP 400). `errors` lists the failing fields."""
+
+    def __init__(self, errors):
+        Exception.__init__(self, "invalid job request")
+        self.errors = errors
+
+
+class PortBusy(Exception):
+    """The port already has a running job (HTTP 409)."""
+
+
+class Protocol(object):
+    """Protocol of one job: numbered lines for the status, and the same lines as GELF."""
+
+    def __init__(self, log, fields):
+        self._log = log
+        self._fields = fields
+        self._lines = []
+        self._lock = threading.Lock()
+
+    def line(self, level, message, **extra):
+        """Add a protocol line and log it with the job context."""
+        with self._lock:
+            self._lines.append({
+                "seq": len(self._lines) + 1,
+                "timestamp": _iso(time.time()),
+                "level": _LEVEL_NAMES[level],
+                "message": message,
+            })
+        fields = dict(self._fields)
+        fields.update(extra)
+        self._log.emit(level, message, fields)
+
+    def lines_after(self, seq):
+        """Return the lines with a sequence number greater than `seq`."""
+        with self._lock:
+            return list(self._lines[seq:])
+
+    # The methods below are the trace interface of the DXS500 driver.
+    def tx(self, data):
+        self.line(log_module.INFO, "tx: " + dxs500.escape(data),
+                  direction="tx", raw=dxs500.escape(data))
+
+    def rx(self, data):
+        self.line(log_module.INFO, "rx: " + dxs500.escape(data),
+                  direction="rx", raw=dxs500.escape(data))
+
+    def info(self, message):
+        self.line(log_module.INFO, message)
+
+    def warning(self, message):
+        self.line(log_module.WARNING, message)
+
+    def error(self, message):
+        self.line(log_module.ERROR, message)
+
+
+_LEVEL_NAMES = {log_module.INFO: "info", log_module.WARNING: "warning", log_module.ERROR: "error"}
+
+
+def _iso(timestamp):
+    """Return a UTC timestamp with milliseconds in ISO 8601 form."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(timestamp)) + ".%03dZ" % (
+        int((timestamp % 1) * 1000)
+    )
+
+
+class Job(object):
+    """State, cause, result, and protocol of one job."""
+
+    def __init__(self, job_id, job_type, port, context, protocol):
+        self.id = job_id
+        self.type = job_type
+        self.port = port
+        self.context = context
+        self.protocol = protocol
+        self.state = STATE_RUNNING
+        self.cause = None
+        self.result = None
+        self.instrument = None
+        self._lock = threading.Lock()
+
+    def finish(self, state, cause=None, result=None):
+        """Set the final state. Set it last, so that a reader never sees a partial end."""
+        with self._lock:
+            self.cause = cause
+            self.result = result
+            self.state = state
+
+    def set_instrument(self, identity):
+        """Remember the identity of the instrument."""
+        self.instrument = identity
+
+    def status(self, after):
+        """Return the status with the protocol lines after sequence number `after`."""
+        with self._lock:
+            state, cause, result = self.state, self.cause, self.result
+        return {
+            "id": self.id,
+            "type": self.type,
+            "port": self.port,
+            "state": state,
+            "cause": cause,
+            "result": result,
+            "parameters": None,
+            "instrument": self.instrument,
+            "lines": self.protocol.lines_after(after),
+        }
+
+
+class JobManager(object):
+    """Create jobs and run them, one at a time per port."""
+
+    def __init__(self, config, ports, log):
+        self._config = config
+        self._ports = ports
+        self._log = log
+        self._timeout_s = config["limits"]["command_timeout_s"]
+        self._lock = threading.Lock()
+        self._jobs = {}  # job id -> Job; only the last job of each port stays
+        self._last = {}  # port id -> last Job of the port
+        self._threads = []
+
+    def create(self, request):
+        """Validate `request` (a decoded JSON body), start the job, and return its id.
+
+        Raise UnknownTarget, InvalidJob, or PortBusy. Validation happens before
+        any byte goes to the instrument.
+        """
+        if not isinstance(request, dict):
+            raise InvalidJob([{"field": "body", "message": "must be a JSON object"}])
+        if request.get("instrument") != INSTRUMENT:
+            raise UnknownTarget("unknown instrument")
+        port = request.get("port")
+        if not isinstance(port, basestring) or port not in self._config["ports"]:
+            raise UnknownTarget("unknown port")
+        job_type = request.get("type")
+        errors = []
+        if job_type in _FUTURE_TYPES:
+            errors.append({"field": "type", "message": "job type %s is not supported yet" % job_type})
+        elif job_type != TYPE_READINESS:
+            errors.append({"field": "type", "message": "must be one of: %s" % TYPE_READINESS})
+        context = request.get("context", {})
+        errors.extend(_check_context(context))
+        if errors:
+            raise InvalidJob(errors)
+        with self._lock:
+            last = self._last.get(port)
+            if last is not None and last.state == STATE_RUNNING:
+                raise PortBusy(port)
+            job_id = uuid.uuid4().hex
+            fields = dict(context)
+            fields.update({
+                "measure_instrument": "DXS500",
+                "job_id": job_id,
+                "job_type": job_type,
+                "port": port,
+            })
+            job = Job(job_id, job_type, port, context, Protocol(self._log, fields))
+            if last is not None:
+                del self._jobs[last.id]
+            self._jobs[job_id] = job
+            self._last[port] = job
+        thread = threading.Thread(target=self._run, args=(job,))
+        thread.daemon = True
+        self._threads.append(thread)
+        thread.start()
+        return job_id
+
+    def status(self, job_id, after=0):
+        """Return the status of a job, or None for an unknown id."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+        return None if job is None else job.status(after)
+
+    def running_job_id(self, port):
+        """Return the id of the running job of a port, or None."""
+        with self._lock:
+            job = self._last.get(port)
+        return job.id if job is not None and job.state == STATE_RUNNING else None
+
+    def stop(self):
+        """Wait briefly for running jobs to end."""
+        for thread in self._threads:
+            thread.join(self._timeout_s + 1.0)
+
+    def _run(self, job):
+        """Run a job to its end. Never raise."""
+        protocol = job.protocol
+        protocol.info("job started: %s on port %s" % (job.type, job.port))
+        try:
+            self._execute(job)
+        except Exception:
+            protocol.error("internal error: " + traceback.format_exc().splitlines()[-1])
+            self._log.error("job crash", full_message=traceback.format_exc(), job_id=job.id)
+            job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)
+        protocol.info("job ended: state %s, cause %s" % (job.state, job.cause))
+
+    def _execute(self, job):
+        protocol = job.protocol
+        try:
+            serial_port = self._ports.take_over(job.port, protocol)
+        except Exception as error:
+            protocol.error("cannot open the serial port: %s" % error)
+            job.finish(STATE_FAILED, CAUSE_PORT_UNAVAILABLE)
+            return
+        link = dxs500.Link(serial_port, protocol, self._timeout_s)
+        try:
+            result = dxs500.readiness(link, protocol, job.set_instrument)
+        except dxs500.NotIdentified as error:
+            protocol.error(str(error))
+            job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
+        except dxs500.CommunicationError as error:
+            protocol.error("%s: %s" % (error.kind, error))
+            job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)
+        else:
+            job.finish(STATE_COMPLETED, result=result)
+
+
+def _check_context(context):
+    """Return the errors of a job context: an object of string fields without reserved names."""
+    if not isinstance(context, dict):
+        return [{"field": "context", "message": "must be an object"}]
+    errors = []
+    for name, value in context.items():
+        where = "context.%s" % name
+        if not _FIELD_NAME.match(name) or name in _RESERVED_FIELDS:
+            errors.append({"field": where, "message": "name is not allowed"})
+        elif not isinstance(value, basestring):
+            errors.append({"field": where, "message": "must be a string"})
+    return errors

@@ -16,6 +16,7 @@ import unittest
 import urllib2
 
 from dxs500service import service
+from tests.simulator import Dxs500Simulator
 
 
 class GelfReceiver(object):
@@ -132,14 +133,29 @@ class ServiceTestCase(unittest.TestCase):
         self.gelf = GelfReceiver()
         self.controller = FakeController()
         self.config = make_config(self.gelf.port)
+        # One simulator per serial device. `opened` records each open call (device, line).
+        self.simulators = dict(
+            (port["device"], Dxs500Simulator()) for port in self.config["ports"].values()
+        )
+        self.opened = []
         self.service = service.Service(
             self.config,
             controller=self.controller,
             restart_count=self.restart_count,
+            serial_factory=self._open_serial,
             log=service.make_log(self.config, StringIO.StringIO()),
         )
         self.service.start()
         self.base = "http://127.0.0.1:%d" % self.service.http_port
+
+    def _open_serial(self, device, line):
+        """Return the simulator of the device instead of a real serial port."""
+        self.opened.append((device, line))
+        return self.simulators[device]
+
+    def simulator(self, port_id):
+        """Return the simulator of a configured port."""
+        return self.simulators[self.config["ports"][port_id]["device"]]
 
     def tearDown(self):
         """Stop the service."""
@@ -154,6 +170,28 @@ class ServiceTestCase(unittest.TestCase):
             response = error
         body = json.loads(response.read().decode("utf-8"))
         return response.getcode(), body, response.info().get("Content-Type")
+
+    def post(self, path, body):
+        """Post `body` as JSON. Return (status, decoded JSON body)."""
+        request = urllib2.Request(
+            self.base + path, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"}
+        )
+        try:
+            response = urllib2.urlopen(request, timeout=5)
+        except urllib2.HTTPError as error:
+            response = error
+        return response.getcode(), json.loads(response.read().decode("utf-8"))
+
+    def run_readiness(self, port="port-a", context=None):
+        """Start a readiness check and wait for its end. Return the final status."""
+        status, body = self.post("/api/v1/jobs", {
+            "instrument": "dxs500", "port": port, "type": "readiness", "context": context or {},
+        })
+        assert status == 202, (status, body)
+        job_id = body["job_id"]
+        self.assertTrue(self.wait_until(
+            lambda: self.get("/api/v1/jobs/" + job_id)[1]["state"] != "running"))
+        return self.get("/api/v1/jobs/" + job_id)[1]
 
     def wait_until(self, condition, timeout=3.0):
         """Return True as soon as `condition()` is true, False after `timeout` seconds."""

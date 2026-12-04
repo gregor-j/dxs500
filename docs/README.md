@@ -8,9 +8,10 @@ withstand testing and insulation-resistance measurement.
 The service documents describe the measuring-instrument job service. It runs on
 the instrument host, offers an HTTP API, and supports serial instruments. The
 DXS500 is the first instrument. Further serial instruments follow through the
-same API. The [job service](service/README.md) is a skeleton: it has the
+same API. The [job service](service/README.md) has the
 configuration, the supervision of forwarding processes, the health endpoint,
-and GELF logging. Jobs and instrument drivers are not yet implemented.
+GELF logging, port takeover, and the DXS500 readiness check. Measurement jobs
+are not yet implemented.
 
 ## Reading order
 
