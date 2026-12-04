@@ -128,17 +128,27 @@ class Job(object):
     def finish(self, state, cause=None, result=None):
         """Set the final state. Set it last, so that a reader never sees a partial end."""
         with self._lock:
+            if state == STATE_COMPLETED and self.abort_requested.is_set():
+                self.protocol.info("abort ignored: the test had already ended")
             self.cause = cause
             self.result = result
             self.state = state
 
     def request_abort(self):
-        """Ask the workflow to abort. Return False and change nothing if the job has already ended."""
+        """Ask the workflow to abort the job. Return nothing.
+
+        A job that has ended stays unchanged. A readiness check always runs to
+        its end: the protocol records that the abort is ignored. Otherwise, the
+        protocol records the request before the workflow can read it.
+        """
         with self._lock:
             if self.state != STATE_RUNNING:
-                return False
+                return
+            if self.type == TYPE_READINESS:
+                self.protocol.info("abort ignored: a readiness check always runs to its end")
+                return
+            self.protocol.warning("abort requested by the client application")
             self.abort_requested.set()
-        return True
 
     def set_instrument(self, identity):
         """Remember the identity of the instrument."""
@@ -244,8 +254,7 @@ class JobManager(object):
             job = self._jobs.get(job_id)
         if job is None:
             return None
-        if job.request_abort():
-            job.protocol.warning("abort requested by the client application")
+        job.request_abort()
         return job.status(0)
 
     def running_job_id(self, port):
@@ -294,9 +303,11 @@ class JobManager(object):
         except dxs500.NotIdentified as error:
             protocol.error(str(error))
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
+        except dxs500.Aborted:
+            # An abort is not a failure: the operator ended the job on purpose.
+            job.finish(STATE_ABORTED, dxs500.CAUSE_ABORTED_BY_CLIENT)
         except dxs500.JobFailed as error:
-            state = STATE_ABORTED if error.cause == ac_hipot.CAUSE_ABORTED_BY_CLIENT else STATE_FAILED
-            job.finish(state, error.cause, error.result)
+            job.finish(STATE_FAILED, error.cause, error.result)
         except dxs500.CommunicationError as error:
             protocol.error("%s: %s" % (error.kind, error))
             job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)

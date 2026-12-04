@@ -82,16 +82,18 @@ changes nothing and returns its status.
 The abort has an effect on a measurement job until the service knows the end of
 the test:
 
-- Before `MEAS`, the service sends no more configuration and no `MEAS`. It
-  sends `GTL` after the identification, or `QUIT` and `GTL` after the
-  configuration.
+- Before `MEAS`, the service checks for an abort before each configuration
+  command. It sends no further setting and no `MEAS`. It sends `QUIT` only
+  inside a menu (`CONF`, `HIP`, or `MEG`), then `GTL`.
 - After `MEAS`, the service sends `STOP` at once, also within the
   `status_poll_interval_s` wait. Then it sends `QUIT` and `GTL`.
 
-The job ends `aborted` with the cause `aborted_by_client`. The service reports
-each failed cleanup step, as after an error. When the end of the test is known
-before the abort, the job ends normally with its result. A readiness check
-always runs to its end.
+The protocol records the abort request before `STOP`. The job ends `aborted`
+with the cause `aborted_by_client`. An abort is not a failure. The service
+reports each failed cleanup step, as after an error. When the end of the test is
+known before the abort, the job ends normally with its result, and the protocol
+records that the abort was ignored. A readiness check always runs to its end;
+the protocol records that the abort was ignored.
 
 Without an abort, a job runs to its end, also when the client application stops
 reading the job status. There is no heartbeat timeout.

@@ -10,6 +10,9 @@ from __future__ import print_function
 import re
 import time
 
+# Cause code of a measurement job that the client application aborted.
+CAUSE_ABORTED_BY_CLIENT = "aborted_by_client"
+
 MODEL = "DXS500"
 
 
@@ -202,6 +205,13 @@ class JobFailed(Exception):
         Exception.__init__(self, message)
         self.cause = cause
         self.result = result
+
+
+class Aborted(Exception):
+    """The client application aborted the job. The cleanup ran as far as possible.
+
+    An abort is not a failure: the job ends `aborted` with CAUSE_ABORTED_BY_CLIENT.
+    """
 
 
 class NotIdentified(Exception):

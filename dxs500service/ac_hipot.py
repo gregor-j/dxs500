@@ -19,7 +19,6 @@ CAUSE_DIALOG_ERROR = "dialog_error"
 CAUSE_STATE_UNCLEAR = "state_unclear"
 CAUSE_TEST_RUNNING_AT_START = "test_running_at_start"
 CAUSE_UNVERIFIED_SETTING = "unverified_setting"
-CAUSE_ABORTED_BY_CLIENT = "aborted_by_client"
 
 # Detection modes of `DET`. `OFF` is not allowed: a job needs current monitoring.
 DETECTION_MODES = ("I", "FI", "I+DELTA", "FI+DELTA", "DELTA")
@@ -322,9 +321,30 @@ def final_verdict(link, trace, commands):
 
 
 def check_abort(link, trace, abort, commands):
-    """If the client application aborted the job, run the cleanup and raise JobFailed (`aborted_by_client`)."""
+    """If the client application aborted the job, run the cleanup `commands` and raise Aborted."""
     if abort.is_set():
-        _fail(link, trace, CAUSE_ABORTED_BY_CLIENT, "the client application aborted the job", commands)
+        trace.warning("the client application aborted the job")
+        cleanup(link, trace, commands)
+        raise dxs500.Aborted()
+
+
+def configure(link, trace, abort, function, settings):
+    """Send `SRQ`, the global settings in `CONF`, then `function` and its settings.
+
+    `settings` is `(global_settings, function_settings)`. Before each
+    command, check for an abort. The cleanup after an abort sends `QUIT` only
+    inside a menu (`CONF` or the function) and always `GTL`.
+    """
+    global_settings, function_settings = settings
+    in_menu = False
+    for command in ["SRQ", "CONF"] + global_settings + ["QUIT", function] + function_settings:
+        check_abort(link, trace, abort, ["QUIT", "GTL"] if in_menu else ["GTL"])
+        link.command(command)
+        if command in ("CONF", function):
+            in_menu = True
+        elif command == "QUIT":
+            in_menu = False
+    check_abort(link, trace, abort, ["QUIT", "GTL"])
 
 
 def _check_registers(link, trace, commands):
@@ -348,8 +368,8 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     Result: `voltage_v`, `current_a`, and the test `verdict` (`pass` or `fail`).
     Raise JobFailed (cleanup done as far as possible), NotIdentified, or
     CommunicationError. The workflow sends `MEAS` exactly once and never repeats it.
-    `abort` is a threading.Event. When it is set, the workflow ends the job with the
-    cause `aborted_by_client`, until the end of the test is known.
+    `abort` is a threading.Event. When it is set, the workflow runs the cleanup
+    and raises Aborted, until the end of the test is known.
     """
     identity = dxs500.identify(link, trace)
     publish_identity(identity)
@@ -360,17 +380,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
               "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
               result=STATE_UNCLEAR_RESULT)
 
-    check_abort(link, trace, abort, ["GTL"])
-    link.command("SRQ")
-    global_settings, function_settings = configuration_commands(params)
-    link.command("CONF")
-    for command in global_settings:
-        link.command(command)
-    link.command("QUIT")
-    link.command("HIP")
-    for command in function_settings:
-        link.command(command)
-
+    configure(link, trace, abort, "HIP", configuration_commands(params))
     _check_registers(link, trace, ["QUIT", "GTL"])
     check_abort(link, trace, abort, ["QUIT", "GTL"])
 
@@ -433,4 +443,5 @@ def _wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, commands
                       "the test was neither seen running nor announced by an event", commands)
         if time.time() >= deadline:
             _fail(link, trace, CAUSE_STATE_UNCLEAR, "the test did not end in time", commands)
+        # Unlike time.sleep, the wait ends at once when the client application aborts.
         abort.wait(poll_interval_s)

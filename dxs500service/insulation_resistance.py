@@ -178,8 +178,8 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     Result: `resistance_ohm` and the test `verdict` (`pass` or `fail`).
     Raise JobFailed (cleanup done as far as possible), NotIdentified, or
     CommunicationError. The workflow sends `MEAS` exactly once and never repeats it.
-    `abort` is a threading.Event. When it is set, the workflow ends the job with the
-    cause `aborted_by_client`, until the end of the test is known.
+    `abort` is a threading.Event. When it is set, the workflow runs the cleanup
+    and raises Aborted, until the end of the test is known.
     """
     identity = dxs500.identify(link, trace)
     publish_identity(identity)
@@ -189,17 +189,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
                        "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
                        result=ac_hipot.STATE_UNCLEAR_RESULT)
 
-    ac_hipot.check_abort(link, trace, abort, ["GTL"])
-    link.command("SRQ")
-    global_settings, function_settings = configuration_commands(params)
-    link.command("CONF")
-    for command in global_settings:
-        link.command(command)
-    link.command("QUIT")
-    link.command("MEG")
-    for command in function_settings:
-        link.command(command)
-
+    ac_hipot.configure(link, trace, abort, "MEG", configuration_commands(params))
     ac_hipot._check_registers(link, trace, ["QUIT", "GTL"])
     ac_hipot.check_abort(link, trace, abort, ["QUIT", "GTL"])
 
