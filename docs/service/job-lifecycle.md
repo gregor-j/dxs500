@@ -1,0 +1,184 @@
+# Job lifecycle
+
+This document tells how a job runs, how long its status stays available, and
+what happens after an abort, an error, or a service restart. The fields and
+codes are in the [API reference](api.md).
+
+## One job per port
+
+A port has at most one running job. A readiness check also counts as a job.
+A second job for the same port returns 409 while the first job runs. Jobs on
+different ports run at the same time.
+
+The first job of a port does the [port takeover](#port-takeover). Every job,
+also a readiness check, identifies the instrument with `REM` and `*IDN?` before
+it sends anything else. If the reply is not a DXS500, the job ends with
+`instrument_not_identified` and the service sends nothing more.
+
+## Result retention
+
+The service keeps jobs in memory only.
+
+- The status, the result, and the protocol of the last job of a port stay
+  available after the job ends.
+- When the next job starts on the same port, the earlier job is deleted. Its
+  id then returns 404. A job on another port has no effect.
+- After a service stop or restart, all job ids return 404.
+
+Thus the client application can collect the result of a job that ended while
+its view did not update, until the next job on that port starts.
+
+## No heartbeat
+
+A job runs to its end unless an [abort](#abort) arrives. Missing status polls,
+a closed connection, or a network interruption between the client application
+and the service do not stop a job.
+
+## Port takeover
+
+When the first job for a port arrives, the service:
+
+1. runs the stop command of the port's forwarding process, if the forwarding
+   process owns the port;
+2. opens the serial port exclusively with the configured line settings;
+3. records `port takeover` in the protocol and in the log.
+
+The service keeps the port until the service stops. The health endpoint then
+shows the owner `service`. The service does not start the forwarding process
+of that port again while it runs. The forwarding processes of other ports stay
+untouched. A port that no job asks for is never opened by the service.
+
+If the serial port does not open, the job ends with `port_unavailable`.
+
+## Workflows
+
+The service sends each step, waits for its acknowledgement (XON) and, for a
+query, its reply. The serial details are in
+[serial communication](../device/serial-communication.md).
+
+### Readiness check
+
+`REM`, `*IDN?`, `*STB?`, `GTL`. It configures nothing and starts no test.
+The result is the identity and the decoded status byte.
+
+### Measurement job (`ac_hipot`, `insulation_resistance`)
+
+1. `REM`, `*IDN?`, `*STB?`. If a test is running, the service sends `STOP`,
+   `QUIT`, `GTL`. The job ends with `test_running_at_start`. The service
+   starts no test.
+2. `SRQ`, `CONF`, the global settings, `QUIT`.
+   - `ac_hipot`: `FILT`, `EXP ON`, `M335`.
+   - `insulation_resistance`: `FILT`.
+3. The function and its settings. `CBHLIM` comes before the final low limit.
+   - `ac_hipot`: `HIP`, `PAR`, `ACV`, `CBHLIM`, `HLIM`, `LLIM`, `DET`, `TIM`,
+     `RTIM`, `HTIM`, `FTIM`, `RDET`, `UDISP`, `IDISP`.
+   - `insulation_resistance`: `MEG`, `PAR`, `DCV`, `CBHLIM`, `HLIM`, `LLIM`,
+     `RTIM`, `HTIM`, `FTIM`.
+4. `*STB?` and `*ESR?`. A dialog error, an open interlock, an instrument
+   error, or a running test ends the job (`dialog_error`, `interlock_open`,
+   `instrument_error`, `test_running_at_start`) with the cleanup `QUIT`, `GTL`.
+   No `MEAS` is sent.
+5. `MEAS`, exactly once. The service never repeats it.
+6. `*STB?` every `limits.status_poll_interval_s` seconds. An open interlock or
+   an instrument error ends the job. A not-running status ends the test only
+   when the test was seen running or a `Z` event arrived. After three
+   not-running reads without such evidence, the job ends with `state_unclear`.
+   If the test has not ended `limits.job_timeout_s` seconds after the planned
+   rise, hold, and fall times, the job ends with `state_unclear`.
+7. `*ESR?`, then `MEAS?` while still in the function context.
+8. `*STB?` again for the test verdict. The verdict counts only if the
+   interlock is closed, no error is reported, and no test runs.
+9. The cleanup `STOP`, `QUIT`, `GTL`.
+
+Every `ac_hipot` protocol records that the mains frequency was not set or
+checked. The frequency cannot be set over the serial interface.
+
+The detailed device workflows are in [AC Hipot](../device/hipot.md) and
+[insulation resistance](../device/insulation-resistance.md).
+
+## Bounded retry before `MEAS`
+
+Every step before `MEAS`, also each step of a readiness check, can be repeated
+up to `limits.max_retries` times after a timeout, an incomplete or malformed
+reply, or stray bytes. Before each repetition, the service reads and logs all
+pending bytes until no byte arrives for `limits.quiet_period_s`. Only then is
+the dialog synchronized again (resynchronization). The quiet period is a
+provisional rule until V1 is verified. The protocol has one line for each
+failed attempt, for the resynchronization, and for each repetition. A read or
+write error of the serial port is never repeated.
+
+- If the line does not become quiet within `limits.command_timeout_s` plus the
+  quiet period, the job ends with `communication_lost`. The service sends
+  nothing more.
+- When the retry limit is reached, the cleanup runs first. Then the job ends
+  with `communication_lost`, or with `instrument_not_identified` if the
+  `*IDN?` reply still contains bytes outside printable ASCII.
+
+`MEAS` and every step after it are never repeated. The rules and the open
+blockers are in
+[safety and recovery](../device/safety-and-recovery.md#bounded-retry-before-meas).
+
+## Errors and cleanup
+
+After an error, the service runs the cleanup while the dialog stays
+synchronized. One exception is a [known limitation](#known-limitation-malformed-status-or-event-reply-after-meas).
+
+| Position of the error | Cleanup |
+| --- | --- |
+| Before `CONF` (remote mode only) | `GTL` |
+| Inside a menu (`CONF`, `HIP`, `MEG`), or after a failed menu command | `QUIT`, `GTL` |
+| After `MEAS` | `STOP`, `QUIT`, `GTL` |
+
+A cleanup step is never repeated. The protocol reports each failed cleanup
+step, and the cleanup stops at the first failure. If framing is lost (for
+example after a timeout after `MEAS`), the service sends nothing more. It does
+not send blindly. The job then ends with `communication_lost` or
+`state_unclear`, and the instrument state is uncertain. Follow the
+manufacturer's procedures at the instrument.
+
+### Known limitation: malformed status or event reply after `MEAS`
+
+After `MEAS`, the service can receive a complete reply to `*STB?` (status
+polling or final verdict) or to `*ESR?` that it cannot decode. The dialog then
+stays synchronized, but the service does not run the cleanup. It sends no
+`STOP`, `QUIT`, or `GTL`. The job ends in state `failed` with the cause
+`communication_lost`. This applies to `ac_hipot` and to
+`insulation_resistance`. The test can still run, and the instrument can stay
+in remote mode. Follow the manufacturer's procedures at the instrument. This
+limitation is tracked in [issue #25](https://github.com/gregor-j/dxs500/issues/25).
+
+## Abort
+
+`POST /api/v1/jobs/{id}/abort` asks the service to abort the job. For a running
+measurement job, the protocol records the request before the service sends
+anything for it. The effect depends on the position of the job:
+
+| Position | Effect |
+| --- | --- |
+| Readiness check | No effect. The check runs to its end. The protocol records that the abort was ignored. |
+| Measurement job, before `MEAS` | The service checks for an abort before each configuration command. It sends no further setting and no `MEAS`. It sends `QUIT` only inside a menu, then `GTL`. An abort during a retry stops the retry and runs the same cleanup. |
+| Measurement job, after `MEAS`, before the end of the test is known | The service sends `STOP` at once, also during the wait between two status reads. Then `QUIT`, `GTL`. |
+| After the end of the test is known | No effect. The job ends normally with its result. The protocol records that the abort was ignored. |
+| Job has ended | No effect. |
+
+An aborted job ends in state `aborted` with the cause `aborted_by_client`. An
+abort is not a failure. The service reports each failed cleanup step, as after
+an error.
+
+## Service restart
+
+The start script restarts the service after a crash (see
+[image integration](image-integration.md#supervisor-loop)). After a restart:
+
+- the service logs `service restart` with the restart count;
+- for each port, it runs the stop command of the forwarding process, because a
+  stale forwarding process can still run, and then starts the forwarding
+  process again;
+- all earlier job ids are unknown (404);
+- the service sends nothing to an instrument on its own.
+
+A test that was running at the crash can still run on the instrument. The
+next measurement job on that port finds it with its first `*STB?`, sends
+`STOP`, `QUIT`, `GTL`, and ends with `test_running_at_start`. The service never
+starts a test again on its own. A readiness check reports the running test in
+the `test_running` flag, but it does not stop it.

@@ -8,10 +8,10 @@ withstand testing and insulation-resistance measurement.
 The service documents describe the measuring-instrument job service. It runs on
 the instrument host, offers an HTTP API, and supports serial instruments. The
 DXS500 is the first instrument. Further serial instruments follow through the
-same API. The [job service](service/README.md) has the
-configuration, the supervision of forwarding processes, the health endpoint,
-GELF logging, port takeover, the DXS500 readiness check, and the AC Hipot test
-job. The insulation-resistance job is not yet implemented.
+same API. The [job service](service/README.md) runs the DXS500 readiness
+check, the AC Hipot test, and the insulation-resistance measurement as jobs.
+Read the [job service safety statement](service/README.md#safety) before you
+use the job service.
 
 ## Reading order
 
@@ -22,6 +22,10 @@ job. The insulation-resistance job is not yet implemented.
 5. [AC Hipot](device/hipot.md) and [insulation resistance](device/insulation-resistance.md)
 6. [Deployment compatibility](deployment/README.md)
 7. [Job service](service/README.md)
+   1. [HTTP API reference](service/api.md)
+   2. [Job lifecycle](service/job-lifecycle.md)
+   3. [Configuration reference](service/configuration.md)
+   4. [Image integration](service/image-integration.md)
 
 Use the [glossary](../GLOSSARY.md) for domain terminology. The device documents
 specify device contracts, not a public API, software architecture, CLI, or
