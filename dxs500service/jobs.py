@@ -284,7 +284,7 @@ class JobManager(object):
         try:
             self._execute(job)
         except Exception:
-            # Fallback outside the workflow: no serial dialog exists, so nothing is sent.
+            # Last resort: an error outside the workflow handler. Nothing more is sent.
             self._report_internal_error(job, "internal error")
             job.finish(STATE_FAILED, CAUSE_INTERNAL_ERROR)
         protocol.info("job ended: state %s, cause %s" % (job.state, job.cause))

@@ -192,7 +192,7 @@ class InternalErrorTest(test_ac_hipot.AcHipotTestCase):
         job = self.run_job()
         self.assertEqual(("failed", "internal_error"), (job["state"], job["cause"]))
         self.assertIsNone(job["result"])
-        self.assertEqual([b"*STB?", b"*ESR?", b"QUIT", b"GTL"], self.tail(4))
+        self.assertEqual([b"*STB?", b"*ESR?", b"QUIT", b"GTL"], self.sent()[-4:])
         self.assertNotIn(b"MEAS", self.sent())
 
     def test_internal_error_after_meas_stops_the_test_and_states_that_the_state_is_unclear(self):
@@ -203,7 +203,7 @@ class InternalErrorTest(test_ac_hipot.AcHipotTestCase):
         self.assertEqual({"state_unclear": True,
                           "message": "an internal error occurred after MEAS; the test state is unclear"},
                          job["result"])
-        self.assertEqual([b"STOP", b"QUIT", b"GTL"], self.tail(3))
+        self.assertEqual([b"STOP", b"QUIT", b"GTL"], self.sent()[-3:])
         self.assertEqual(1, self.sent().count(b"MEAS"))
 
     def test_internal_error_in_an_open_exchange_after_meas_sends_nothing_more(self):
@@ -237,9 +237,6 @@ class InternalErrorTest(test_ac_hipot.AcHipotTestCase):
         self.assertIn("Traceback", crash["full_message"])
         self.assertIn("injected internal error", crash["full_message"])
         self.assertEqual(job["id"], crash["_job_id"])
-
-    def tail(self, count):
-        return self.sent()[-count:]
 
 
 class InsulationResistanceSafeEndTest(
