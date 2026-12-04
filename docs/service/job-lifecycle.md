@@ -54,10 +54,12 @@ A failed stop command is a warning in the protocol and in the log
 (`forwarding process stop failed`). It does not stop the takeover if the
 forwarding process has ended.
 
-The service never opens a serial port while its forwarding process still runs:
-two readers on one serial port take each other's bytes. If the forwarding
-process still runs after the stop, the job ends with `port_unavailable` and the
-service sends nothing to the instrument. The protocol and the log
+The service never opens a serial port while the forwarding process that it
+started itself still runs: two readers on one serial port take each other's
+bytes. The service cannot see a forwarding process that a crashed service left
+behind; only the stop command can end it. If the forwarding process still runs
+after the stop, the job ends with `port_unavailable` and the service sends
+nothing to the instrument. The protocol and the log
 (`port takeover failed`) tell the reason. The forwarding process keeps the
 port, supervision continues, and the next job for the port tries the takeover
 again.

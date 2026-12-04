@@ -65,8 +65,8 @@ class FakeController(object):
 
     - `failing_starts`: ports whose start raises.
     - `stop_errors`: port -> text that stop returns, as if the stop command failed.
-    - `raising_stops`: ports whose stop raises (after the process ended, unless stubborn).
-    - `stubborn`: ports whose process keeps running after stop.
+    - `raising_stops`: ports whose stop raises (after the process ended, unless survives_stop).
+    - `survives_stop`: ports whose process keeps running after stop.
     """
 
     def __init__(self):
@@ -75,7 +75,7 @@ class FakeController(object):
         self.failing_starts = set()
         self.stop_errors = {}
         self.raising_stops = set()
-        self.stubborn = set()
+        self.survives_stop = set()
         self._lock = threading.Lock()
 
     def start(self, port_id, command):
@@ -90,7 +90,7 @@ class FakeController(object):
         """Record a stop call. Return None or the error text of the stop command."""
         with self._lock:
             self.calls.append(("stop", port_id, list(command or [])))
-            if port_id not in self.stubborn:
+            if port_id not in self.survives_stop:
                 self.running[port_id] = False
             if port_id in self.raising_stops:
                 raise OSError("cannot stop")
