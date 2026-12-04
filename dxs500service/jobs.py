@@ -8,12 +8,15 @@ import time
 import traceback
 import uuid
 
-from dxs500service import dxs500, log as log_module
+from dxs500service import ac_hipot, dxs500, log as log_module
 
 INSTRUMENT = "dxs500"
 TYPE_READINESS = "readiness"
+TYPE_AC_HIPOT = "ac_hipot"
 # Job types of the API that this version does not run yet.
-_FUTURE_TYPES = ("ac_hipot", "insulation_resistance")
+_FUTURE_TYPES = ("insulation_resistance",)
+# Seconds between status reads while a test runs, unless the configuration sets it.
+DEFAULT_POLL_INTERVAL_S = 0.5
 
 STATE_RUNNING = "running"
 STATE_COMPLETED = "completed"
@@ -106,12 +109,14 @@ def _iso(timestamp):
 class Job(object):
     """State, cause, result, and protocol of one job."""
 
-    def __init__(self, job_id, job_type, port, context, protocol):
+    def __init__(self, job_id, job_type, port, context, protocol, parameters=None):
         self.id = job_id
         self.type = job_type
         self.port = port
         self.context = context
         self.protocol = protocol
+        # The effective (validated and normalized) parameters; None for a readiness check.
+        self.parameters = parameters
         self.state = STATE_RUNNING
         self.cause = None
         self.result = None
@@ -140,7 +145,7 @@ class Job(object):
             "state": state,
             "cause": cause,
             "result": result,
-            "parameters": None,
+            "parameters": self.parameters,
             "instrument": self.instrument,
             "lines": self.protocol.lines_after(after),
         }
@@ -154,6 +159,8 @@ class JobManager(object):
         self._ports = ports
         self._log = log
         self._timeout_s = config["limits"]["command_timeout_s"]
+        self._job_timeout_s = config["limits"]["job_timeout_s"]
+        self._poll_interval_s = config["limits"].get("status_poll_interval_s", DEFAULT_POLL_INTERVAL_S)
         self._lock = threading.Lock()
         self._jobs = {}  # job id -> Job; only the last job of each port stays
         self._last = {}  # port id -> last Job of the port
@@ -174,10 +181,15 @@ class JobManager(object):
             raise UnknownTarget("unknown port")
         job_type = request.get("type")
         errors = []
-        if job_type in _FUTURE_TYPES:
+        parameters = None
+        if job_type == TYPE_AC_HIPOT:
+            parameters, parameter_errors = ac_hipot.validate(request.get("parameters"))
+            errors.extend(parameter_errors)
+        elif job_type in _FUTURE_TYPES:
             errors.append({"field": "type", "message": "job type %s is not supported yet" % job_type})
         elif job_type != TYPE_READINESS:
-            errors.append({"field": "type", "message": "must be one of: %s" % TYPE_READINESS})
+            errors.append({"field": "type", "message": "must be one of: %s, %s" % (
+                TYPE_READINESS, TYPE_AC_HIPOT)})
         context = request.get("context", {})
         errors.extend(_check_context(context))
         if errors:
@@ -194,7 +206,7 @@ class JobManager(object):
                 "job_type": job_type,
                 "port": port,
             })
-            job = Job(job_id, job_type, port, context, Protocol(self._log, fields))
+            job = Job(job_id, job_type, port, context, Protocol(self._log, fields), parameters)
             if last is not None:
                 del self._jobs[last.id]
             self._jobs[job_id] = job
@@ -244,10 +256,17 @@ class JobManager(object):
             return
         link = dxs500.Link(serial_port, protocol, self._timeout_s)
         try:
-            result = dxs500.readiness(link, protocol, job.set_instrument)
+            if job.type == TYPE_AC_HIPOT:
+                result = ac_hipot.run(
+                    link, protocol, job.parameters, job.set_instrument,
+                    self._poll_interval_s, self._job_timeout_s)
+            else:
+                result = dxs500.readiness(link, protocol, job.set_instrument)
         except dxs500.NotIdentified as error:
             protocol.error(str(error))
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
+        except dxs500.JobFailed as error:
+            job.finish(STATE_FAILED, error.cause)
         except dxs500.CommunicationError as error:
             protocol.error("%s: %s" % (error.kind, error))
             job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)
