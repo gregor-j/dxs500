@@ -121,7 +121,7 @@ blockers are in
 ## Errors and cleanup
 
 After an error, the service runs the cleanup while the dialog stays
-synchronized:
+synchronized. One exception is a [known limitation](#known-limitation-malformed-status-or-event-reply-after-meas).
 
 | Position of the error | Cleanup |
 | --- | --- |
@@ -135,6 +135,17 @@ example after a timeout after `MEAS`), the service sends nothing more. It does
 not send blindly. The job then ends with `communication_lost` or
 `state_unclear`, and the instrument state is uncertain. Follow the
 manufacturer's procedures at the instrument.
+
+### Known limitation: malformed status or event reply after `MEAS`
+
+After `MEAS`, the service can receive a complete reply to `*STB?` (status
+polling or final verdict) or to `*ESR?` that it cannot decode. The dialog then
+stays synchronized, but the service does not run the cleanup. It sends no
+`STOP`, `QUIT`, or `GTL`. The job ends in state `failed` with the cause
+`communication_lost`. This applies to `ac_hipot` and to
+`insulation_resistance`. The test can still run, and the instrument can stay
+in remote mode. Follow the manufacturer's procedures at the instrument. This
+limitation is tracked in [issue #25](https://github.com/gregor-j/dxs500/issues/25).
 
 ## Abort
 

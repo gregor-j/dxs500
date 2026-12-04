@@ -6,9 +6,8 @@ the image are outside this repository.
 
 ## Safety
 
-The job service is not a safety device. The emergency stop, the interlock
-(safety loop), and the manufacturer's safety procedures of the instrument stay
-authoritative. See [safety and recovery](../device/safety-and-recovery.md).
+Read the [job service safety statement](README.md#safety) before you install
+the service.
 
 ## Requirements
 
@@ -29,8 +28,9 @@ relative to the directory of the script.
 
 ### Replace the forwarding start-up
 
-Today, the image starts one forwarding process per serial port at boot. The
-service now does this. To change the image:
+Without the job service, the image starts one forwarding process per serial
+port at boot. With the job service, the service starts these forwarding
+processes. To change the image:
 
 1. For each port of the configuration, put the command that the image now
    uses to start the forwarding process into `forwarding.start`. Put the
@@ -61,17 +61,12 @@ The start script runs the service in a supervisor loop:
 | Other | Crash | The script writes the exit code and the restart count to standard error, waits `DXS500_RESTART_DELAY` seconds (default 2), and starts the service again. |
 
 The script passes the restart count in `DXS500_RESTART_COUNT` to the service.
-After a restart, the service:
-
-1. logs `service start` and `service restart` with the restart count;
-2. for each port, runs the stop command and then the start command of the
-   forwarding process, because the crashed service can leave a forwarding
-   process running;
-3. sends nothing to an instrument on its own.
-
-Before a crash exit, the service logs `service crash` with the traceback. The
-[job lifecycle](job-lifecycle.md#service-restart) tells what happens to jobs
-and to a running test.
+Before a crash exit, the service logs `service crash` with the traceback.
+After a restart, the service runs the stop command of each forwarding process
+before it starts the process again. Make sure that `forwarding.stop` can stop
+a forwarding process that the crashed service started. The
+[job lifecycle](job-lifecycle.md#service-restart) tells what the service does
+after a restart, and what happens to jobs and to a running test.
 
 While the service runs, it checks the forwarding processes every
 `limits.supervise_interval_s` seconds. It logs `forwarding process died` and
@@ -80,14 +75,15 @@ tried again at each check.
 
 ### Port takeover
 
-When the first job for a port arrives, the service runs the stop command of
-that port's forwarding process and opens the serial port itself. It keeps the
-port until the service stops and does not start that forwarding process again.
-Other ports keep their forwarding processes. The health endpoint
-(`GET /api/v1/health`) shows the owner of each port: `forwarding_process`,
-`service`, or `unused`. After a takeover, a client that uses the forwarding
-process of that port cannot reach the instrument until the service restarts.
-Details are in the [job lifecycle](job-lifecycle.md#port-takeover).
+The first job for a port stops the forwarding process of that port. The
+[job lifecycle](job-lifecycle.md#port-takeover) tells the procedure. For the
+image, this has these effects:
+
+- The stop command of each configured port must really end its forwarding
+  process (see [serial permissions](#serial-permissions)).
+- After a takeover, a client that uses the forwarding process of that port
+  cannot reach the instrument until the service restarts.
+- The health endpoint (`GET /api/v1/health`) shows the owner of each port.
 
 ## Serial permissions
 

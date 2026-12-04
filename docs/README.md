@@ -10,8 +10,8 @@ the instrument host, offers an HTTP API, and supports serial instruments. The
 DXS500 is the first instrument. Further serial instruments follow through the
 same API. The [job service](service/README.md) runs the DXS500 readiness
 check, the AC Hipot test, and the insulation-resistance measurement as jobs.
-The job service is not a safety device: the instrument's emergency stop,
-interlock, and the manufacturer's procedures stay authoritative.
+Read the [job service safety statement](service/README.md#safety) before you
+use the job service.
 
 ## Reading order
 

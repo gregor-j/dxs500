@@ -38,7 +38,7 @@ Do not assume on-target downloads, functioning TLS, pip, virtual environments,
 a system package manager, or interpreter upgrades. The eventual library is
 intended for inclusion in the kiosk image. Image creation, integration,
 distribution, persistence, boot infrastructure, packaging implementation, and
-service changes are outside this documentation. The
+service changes are outside this deployment document. The
 [image integration guide](../service/image-integration.md) tells how to install
 the job service with its start script and configuration file.
 

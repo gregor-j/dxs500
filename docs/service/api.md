@@ -26,7 +26,7 @@ This document is for developers of the client application. The
 
 ### `GET /api/v1/health`
 
-Response 200:
+Response 200, example (illustrative):
 
     {"version": "0.1.0", "ports": {"port-1": {"owner": "forwarding_process", "job_id": null}}}
 
