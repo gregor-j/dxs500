@@ -25,3 +25,25 @@ _Avoid_: Default configuration when referring to a previously stored parameter s
 **Test verdict**:
 The pass or fail classification of a completed specimen test under its configured
 criteria. A measurement value alone is not a test verdict.
+
+**Job**:
+One task that the client application sends to the job service for one port, for
+example a readiness check or a measurement. The service runs the complete
+instrument dialog for the job. A port has at most one job at a time.
+_Avoid_: Request, command (a command is one serial instruction to the instrument)
+
+**Readiness check**:
+A job that identifies the instrument and reads its status. It configures
+nothing and starts no test.
+_Avoid_: Self-test, ping
+
+**Port takeover**:
+The step in which the job service stops the forwarding process of a port and
+opens the serial port exclusively, when the first job for that port arrives.
+_Avoid_: Port sharing, port release
+
+**Cause code**:
+A stable code that names why a job did not complete, for example
+`instrument_not_identified`. A failed specimen is a test verdict, not a cause
+code.
+_Avoid_: Error message, error text

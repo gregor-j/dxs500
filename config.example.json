@@ -1,0 +1,20 @@
+{
+  "ports": {
+    "port-1": {
+      "device": "/dev/ttyS0",
+      "line": {"baudrate": 9600, "bytesize": 8, "parity": "N", "stopbits": 1},
+      "forwarding": {
+        "start": ["/path/to/forwarder", "--device", "/dev/ttyS0", "--listen", "10001"],
+        "stop": ["/path/to/forwarder-stop", "--listen", "10001"]
+      }
+    }
+  },
+  "http": {"host": "0.0.0.0", "port": 8080},
+  "gelf": {"host": "logs.example.invalid", "port": 12201, "facility": "example-facility"},
+  "limits": {
+    "max_retries": 3,
+    "command_timeout_s": 2.0,
+    "job_timeout_s": 600.0,
+    "supervise_interval_s": 1.0
+  }
+}

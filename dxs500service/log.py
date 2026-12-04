@@ -1,0 +1,33 @@
+# -*- coding: utf-8 -*-
+"""Service log: write each event to standard error and, if set, to GELF."""
+from __future__ import print_function
+
+import sys
+
+# Syslog levels, as GELF uses them.
+ERROR, WARNING, INFO = 3, 4, 6
+_NAMES = {ERROR: "ERROR", WARNING: "WARNING", INFO: "INFO"}
+
+
+class Log(object):
+    def __init__(self, gelf=None, stream=None):
+        self._gelf = gelf
+        self._stream = stream or sys.stderr
+
+    def _write(self, level, message, full_message, fields):
+        extra = "".join(" %s=%s" % item for item in sorted(fields.items()))
+        self._stream.write("%s %s%s\n" % (_NAMES[level], message, extra))
+        if full_message:
+            self._stream.write(full_message.rstrip("\n") + "\n")
+        self._stream.flush()
+        if self._gelf is not None:
+            self._gelf.send(level, message, full_message, **fields)
+
+    def info(self, message, full_message=None, **fields):
+        self._write(INFO, message, full_message, fields)
+
+    def warning(self, message, full_message=None, **fields):
+        self._write(WARNING, message, full_message, fields)
+
+    def error(self, message, full_message=None, **fields):
+        self._write(ERROR, message, full_message, fields)
