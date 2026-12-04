@@ -30,7 +30,7 @@ EXPECTED_SEQUENCE = [
     b"DET I", b"TIM AUT", b"RTIM 2", b"HTIM 3", b"FTIM 2",
     b"RDET OFF", b"UDISP ON", b"IDISP ON",
     b"*STB?", b"*ESR?", b"MEAS",
-    b"*STB?", b"*STB?", b"*ESR?", b"MEAS?",
+    b"*STB?", b"*STB?", b"*ESR?", b"MEAS?", b"*STB?",
     b"STOP", b"QUIT", b"GTL",
 ]
 

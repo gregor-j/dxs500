@@ -184,7 +184,8 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
     status = dxs500.decode_status(link.query("*STB?"))
     if status["test_running"]:
         ac_hipot._fail(link, trace, CAUSE_TEST_RUNNING_AT_START,
-                       "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"])
+                       "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
+                       result=ac_hipot.STATE_UNCLEAR_RESULT)
 
     link.command("SRQ")
     global_settings, function_settings = configuration_commands(params)
@@ -201,7 +202,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
     link.command("MEAS")
     trace.info("MEAS sent once; the service never repeats it")
     after_start = ["STOP", "QUIT", "GTL"]
-    status = ac_hipot._wait_for_end(link, trace, params, poll_interval_s, grace_s, after_start)
+    ac_hipot._wait_for_end(link, trace, params, poll_interval_s, grace_s, after_start)
 
     event = dxs500.decode_event_register(link.query("*ESR?"))
     trace.info("event byte %d" % event["raw"])
@@ -216,7 +217,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
                        "malformed MEAS? reply %s" % dxs500.escape(reply), after_start)
     result = {
         "resistance_ohm": float(match.group(1)),
-        "verdict": "pass" if status["pass_indication"] else "fail",
+        "verdict": ac_hipot.final_verdict(link, trace, after_start),
     }
     trace.info("measured %g ohm; test verdict %s" % (result["resistance_ohm"], result["verdict"]))
     ac_hipot.cleanup(link, trace, after_start)

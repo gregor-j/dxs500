@@ -24,7 +24,7 @@ EXPECTED_SEQUENCE = [
     b"CBHLIM 1.000E+09", b"HLIM 1.000E+09", b"LLIM 1.000E+06",
     b"RTIM 2", b"HTIM 3", b"FTIM 2",
     b"*STB?", b"*ESR?", b"MEAS",
-    b"*STB?", b"*STB?", b"*ESR?", b"MEAS?",
+    b"*STB?", b"*STB?", b"*ESR?", b"MEAS?", b"*STB?",
     b"STOP", b"QUIT", b"GTL",
 ]
 
