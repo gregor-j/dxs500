@@ -80,7 +80,19 @@ The first job for a port stops the forwarding process of that port. The
 image, this has these effects:
 
 - The stop command of each configured port must really end its forwarding
-  process (see [serial permissions](#serial-permissions)).
+  process (see [serial permissions](#serial-permissions)). The service also
+  ends the forwarding process that it started itself: first with SIGTERM,
+  then with SIGKILL, each with a wait of 5 seconds. A stop command that runs
+  longer than 5 seconds is killed. A process that a crashed service left
+  behind is not a child of the service: only the stop command can end it.
+- A stop command that fails, hangs, or cannot start is logged as
+  `forwarding process stop failed`. The takeover continues if the own
+  forwarding process has ended.
+- If the own forwarding process still runs after SIGKILL, the service does
+  not open the serial port. The job ends with `port_unavailable`, and the
+  service logs `port takeover failed`. The port owner stays
+  `forwarding_process`, and the next job for the port tries the takeover
+  again.
 - After a takeover, a client that uses the forwarding process of that port
   cannot reach the instrument until the service restarts.
 - The health endpoint (`GET /api/v1/health`) shows the owner of each port.
@@ -144,6 +156,7 @@ Service events outside a job:
 | `forwarding process started`, `forwarding process stopped`, `forwarding process died` | `_port` |
 | `forwarding process start failed`, `forwarding process stop failed` | `_port`, `_error` |
 | `port takeover` | `_port` |
+| `port takeover failed` | `_port`, `_error` |
 | `job crash` | `_job_id`; `full_message` has the traceback |
 
 A configuration error is sent to GELF only if the file has a usable `gelf`

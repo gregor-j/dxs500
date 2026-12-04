@@ -8,7 +8,7 @@ import time
 import traceback
 import uuid
 
-from dxs500service import ac_hipot, dxs500, insulation_resistance, log as log_module
+from dxs500service import ac_hipot, dxs500, insulation_resistance, log as log_module, ports
 
 INSTRUMENT = "dxs500"
 TYPE_READINESS = "readiness"
@@ -286,6 +286,10 @@ class JobManager(object):
         protocol = job.protocol
         try:
             serial_port = self._ports.take_over(job.port, protocol)
+        except ports.TakeoverFailed:
+            # take_over has already written the reason to the protocol.
+            job.finish(STATE_FAILED, CAUSE_PORT_UNAVAILABLE)
+            return
         except Exception as error:
             protocol.error("cannot open the serial port: %s" % error)
             job.finish(STATE_FAILED, CAUSE_PORT_UNAVAILABLE)
