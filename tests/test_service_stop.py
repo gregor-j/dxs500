@@ -205,6 +205,8 @@ class RepeatedStopTest(StopClient, AcHipotJob):
 
 
 class StopWithoutRunningJobsTest(StopClient, AcHipotJob):
+    """A service stop when no job runs: no wait for the shutdown timeout."""
+
     shutdown_timeout_s = 30.0
 
     def test_stop_does_not_wait_for_the_timeout(self):

@@ -98,8 +98,12 @@ def main(argv, controller=None, stderr=None, environ=None):
         stop_event = threading.Event()
 
         def on_signal(*_):
-            # SIGTERM and SIGINT ask the main loop to stop. A later signal must not
-            # interrupt the stop: an early close of the port does not stop a test.
+            """Ask the main loop to stop the service (SIGTERM, SIGINT).
+
+            A later signal only logs one line: it must not interrupt the stop,
+            because an early close of the port does not stop a test. This
+            handler does not call Service.stop(), so the line is not repeated.
+            """
             if stop_event.is_set():
                 log.warning(STOP_IGNORED)
             stop_event.set()
