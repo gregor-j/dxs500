@@ -278,32 +278,7 @@ def configuration_commands(params):
     return global_settings, function_settings
 
 
-def cleanup(link, trace, commands):
-    """Send the cleanup commands while the dialog stays synchronized.
-
-    Report each failed step. Stop at the first failure: the service sends
-    nothing blindly when framing is lost. Return True only if the instrument
-    acknowledged every step. A step that was only sent is not a success.
-    """
-    for command in commands:
-        try:
-            link.command(command)
-        except dxs500.CommunicationError as error:
-            trace.error("cleanup step %s failed (%s): %s; output state is uncertain" % (
-                command, error.kind, error))
-            return False
-    trace.info("cleanup completed: %s" % ", ".join(commands))
-    return True
-
-
-def _fail(link, trace, cause, message, commands, result=None):
-    """Run the cleanup, then raise JobFailed. `result` states the outcome, if it is known."""
-    trace.error(message)
-    cleanup(link, trace, commands)
-    raise dxs500.JobFailed(cause, message, result)
-
-
-def final_verdict(link, trace, commands):
+def final_verdict(link, commands):
     """Read the status again and return the verdict `pass` or `fail`.
 
     The PASS bit counts only if the interlock is still closed, the instrument
@@ -312,23 +287,21 @@ def final_verdict(link, trace, commands):
     """
     status = dxs500.decode_status(link.query("*STB?"))
     if not status["interlock_closed"]:
-        _fail(link, trace, CAUSE_INTERLOCK_OPEN, "the interlock opened after the test", commands)
+        dxs500.fail(link, CAUSE_INTERLOCK_OPEN, "the interlock opened after the test", commands)
     if status["instrument_error"]:
-        _fail(link, trace, CAUSE_INSTRUMENT_ERROR, "the instrument reported an error after the test", commands)
+        dxs500.fail(link, CAUSE_INSTRUMENT_ERROR, "the instrument reported an error after the test", commands)
     if status["test_running"]:
-        _fail(link, trace, CAUSE_STATE_UNCLEAR, "a test is running again after the end", commands)
+        dxs500.fail(link, CAUSE_STATE_UNCLEAR, "a test is running again after the end", commands)
     return "pass" if status["pass_indication"] else "fail"
 
 
-def check_abort(link, trace, abort, commands):
+def check_abort(link, abort, commands):
     """If the client application aborted the job, run the cleanup `commands` and raise Aborted."""
     if abort.is_set():
-        trace.warning("the client application aborted the job")
-        cleanup(link, trace, commands)
-        raise dxs500.Aborted()
+        dxs500.abort_job(link, commands)
 
 
-def configure(link, trace, abort, function, settings):
+def configure(link, abort, function, settings):
     """Send `SRQ`, the global settings in `CONF`, then `function` and its settings.
 
     `settings` is `(global_settings, function_settings)`. Before each
@@ -338,31 +311,36 @@ def configure(link, trace, abort, function, settings):
     global_settings, function_settings = settings
     in_menu = False
     for command in ["SRQ", "CONF"] + global_settings + ["QUIT", function] + function_settings:
-        check_abort(link, trace, abort, ["QUIT", "GTL"] if in_menu else ["GTL"])
-        link.command(command)
+        check_abort(link, abort, dxs500.CLEANUP_MENU if in_menu else dxs500.CLEANUP_REMOTE)
+        # A failed CONF or function command can have taken effect, so its
+        # cleanup also leaves the menu. If a repeated context command causes a
+        # dialog error, the register check before MEAS ends the job.
+        leave_menu = in_menu or command in ("CONF", function)
+        step_cleanup = dxs500.CLEANUP_MENU if leave_menu else dxs500.CLEANUP_REMOTE
+        dxs500.command_with_retry(link, command, step_cleanup, abort)
         if command in ("CONF", function):
             in_menu = True
         elif command == "QUIT":
             in_menu = False
-    check_abort(link, trace, abort, ["QUIT", "GTL"])
+    check_abort(link, abort, dxs500.CLEANUP_MENU)
 
 
-def _check_registers(link, trace, commands):
+def _check_registers(link, abort, commands):
     """Check interlock, error state, and dialog errors before `MEAS`. Return nothing or raise JobFailed."""
-    status = dxs500.decode_status(link.query("*STB?"))
-    event = dxs500.decode_event_register(link.query("*ESR?"))
-    trace.info("status byte %d, event byte %d" % (status["raw"], event["raw"]))
+    status = dxs500.query_with_retry(link, "*STB?", commands, dxs500.decode_status, abort)
+    event = dxs500.query_with_retry(link, "*ESR?", commands, dxs500.decode_event_register, abort)
+    link.trace.info("status byte %d, event byte %d" % (status["raw"], event["raw"]))
     if event["dialog_error_command"] or event["dialog_error_range_or_context"]:
-        _fail(link, trace, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", commands)
+        dxs500.fail(link, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", commands)
     if not status["interlock_closed"]:
-        _fail(link, trace, CAUSE_INTERLOCK_OPEN, "the interlock is open", commands)
+        dxs500.fail(link, CAUSE_INTERLOCK_OPEN, "the interlock is open", commands)
     if status["instrument_error"]:
-        _fail(link, trace, CAUSE_INSTRUMENT_ERROR, "the instrument reports an error", commands)
+        dxs500.fail(link, CAUSE_INSTRUMENT_ERROR, "the instrument reports an error", commands)
     if status["test_running"]:
-        _fail(link, trace, CAUSE_TEST_RUNNING_AT_START, "a test is running before MEAS", commands)
+        dxs500.fail(link, CAUSE_TEST_RUNNING_AT_START, "a test is running before MEAS", commands)
 
 
-def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
+def run(link, params, publish_identity, poll_interval_s, grace_s, abort):
     """Run the AC Hipot test and return its result.
 
     Result: `voltage_v`, `current_a`, and the test `verdict` (`pass` or `fail`).
@@ -371,47 +349,47 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     `abort` is a threading.Event. When it is set, the workflow runs the cleanup
     and raises Aborted, until the end of the test is known.
     """
-    identity = dxs500.identify(link, trace)
+    identity = dxs500.identify(link, abort)
     publish_identity(identity)
-    trace.warning(FREQUENCY_NOTE)
-    status = dxs500.decode_status(link.query("*STB?"))
+    link.trace.warning(FREQUENCY_NOTE)
+    status = dxs500.read_status(link, abort)
     if status["test_running"]:
-        _fail(link, trace, CAUSE_TEST_RUNNING_AT_START,
-              "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
-              result=STATE_UNCLEAR_RESULT)
+        dxs500.fail(link, CAUSE_TEST_RUNNING_AT_START,
+                    "a test is still running at the start; state is unclear", dxs500.CLEANUP_TEST,
+                    result=STATE_UNCLEAR_RESULT)
 
-    configure(link, trace, abort, "HIP", configuration_commands(params))
-    _check_registers(link, trace, ["QUIT", "GTL"])
-    check_abort(link, trace, abort, ["QUIT", "GTL"])
+    configure(link, abort, "HIP", configuration_commands(params))
+    _check_registers(link, abort, dxs500.CLEANUP_MENU)
+    check_abort(link, abort, dxs500.CLEANUP_MENU)
 
     link.command("MEAS")
-    trace.info("MEAS sent once; the service never repeats it")
-    after_start = ["STOP", "QUIT", "GTL"]
-    _wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, after_start)
+    link.trace.info("MEAS sent once; the service never repeats it")
+    after_start = dxs500.CLEANUP_TEST
+    _wait_for_end(link, params, poll_interval_s, grace_s, abort, after_start)
 
     event = dxs500.decode_event_register(link.query("*ESR?"))
-    trace.info("event byte %d" % event["raw"])
+    link.trace.info("event byte %d" % event["raw"])
     if event["dialog_error_command"] or event["dialog_error_range_or_context"]:
-        _fail(link, trace, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", after_start)
+        dxs500.fail(link, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", after_start)
 
     # Read the values in the function context, before the cleanup can destroy them.
     reply = link.query("MEAS?")
     match = _MEASUREMENT.match(reply)
     if not match:
-        _fail(link, trace, CAUSE_STATE_UNCLEAR,
-              "malformed MEAS? reply %s" % dxs500.escape(reply), after_start)
+        dxs500.fail(link, CAUSE_STATE_UNCLEAR,
+                    "malformed MEAS? reply %s" % dxs500.escape(reply), after_start)
     result = {
         "voltage_v": float(match.group(1)),
         "current_a": float(match.group(2)),
-        "verdict": final_verdict(link, trace, after_start),
+        "verdict": final_verdict(link, after_start),
     }
-    trace.info("measured %g V, %g A; test verdict %s" % (
+    link.trace.info("measured %g V, %g A; test verdict %s" % (
         result["voltage_v"], result["current_a"], result["verdict"]))
-    cleanup(link, trace, after_start)
+    dxs500.cleanup(link, after_start)
     return result
 
 
-def _wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, commands):
+def _wait_for_end(link, params, poll_interval_s, grace_s, abort, commands):
     """Poll the status until the test has ended. Return the last status.
 
     XON, `Z`, and the status byte are separate evidence. A not-running status
@@ -424,24 +402,24 @@ def _wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, commands
     seen_running = False
     idle_polls = 0
     while True:
-        check_abort(link, trace, abort, commands)
+        check_abort(link, abort, commands)
         status = dxs500.decode_status(link.query("*STB?"))
         if not status["interlock_closed"]:
-            _fail(link, trace, CAUSE_INTERLOCK_OPEN, "the interlock opened during the test", commands)
+            dxs500.fail(link, CAUSE_INTERLOCK_OPEN, "the interlock opened during the test", commands)
         if status["instrument_error"]:
-            _fail(link, trace, CAUSE_INSTRUMENT_ERROR, "the instrument reported an error during the test", commands)
+            dxs500.fail(link, CAUSE_INSTRUMENT_ERROR, "the instrument reported an error during the test", commands)
         if status["test_running"]:
             seen_running = True
             idle_polls = 0
         elif seen_running or link.events > events_at_start:
-            trace.info("test ended")
+            link.trace.info("test ended")
             return status
         else:
             idle_polls += 1
             if idle_polls >= IDLE_POLLS_BEFORE_UNCLEAR:
-                _fail(link, trace, CAUSE_STATE_UNCLEAR,
-                      "the test was neither seen running nor announced by an event", commands)
+                dxs500.fail(link, CAUSE_STATE_UNCLEAR,
+                            "the test was neither seen running nor announced by an event", commands)
         if time.time() >= deadline:
-            _fail(link, trace, CAUSE_STATE_UNCLEAR, "the test did not end in time", commands)
+            dxs500.fail(link, CAUSE_STATE_UNCLEAR, "the test did not end in time", commands)
         # Unlike time.sleep, the wait ends at once when the client application aborts.
         abort.wait(poll_interval_s)

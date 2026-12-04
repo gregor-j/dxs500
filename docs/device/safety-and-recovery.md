@@ -66,13 +66,66 @@ guarantees:
    personnel and the approved physical safety procedure. [M p. 131]
 4. Do not automatically restart, replay `MEAS`, power-cycle, reset, reopen the
    port, or clear receive data as a safety-recovery shortcut. V1/V3/V9 remain
-   blockers to assumptions about recovery and remote re-entry.
+   blockers to assumptions about recovery and remote re-entry. The only
+   exception is the bounded retry before `MEAS` described below.
 5. Treat interlock opening and device errors as invalidating ordinary successful
    completion unless valid current-test evidence establishes otherwise. A stale
    PASS bit must not authorize a new action.
 6. Restore production ownership only under an approved handover with device
    state understood. Closing a host file descriptor is not an instrument stop
    or discharge operation.
+
+## Bounded retry before `MEAS`
+
+This section refines rules 3 and 4 for the job service (spec
+[issue #6](https://github.com/gregor-j/dxs500/issues/6)). Before `MEAS`, no
+test runs, so a short disturbance of the dialog must not end the job at once.
+The service applies these rules:
+
+1. A step is one exchange before `MEAS`: `REM`, `*IDN?`, `*STB?`, `*ESR?`,
+   `SRQ`, a context command (`CONF`, `QUIT`, `HIP`, `MEG`), a setting, or
+   `GTL` at the end of a readiness check. The readiness check uses the same
+   rules.
+2. A step is repeated only after a timeout, an incomplete or malformed reply,
+   or stray bytes. An `*IDN?` reply with bytes outside printable ASCII counts as
+   stray bytes, not as another instrument. A port error, a reply that
+   identifies another instrument, and an instrument report (interlock, error,
+   dialog error) are never repeated.
+3. Before each repetition, the service establishes synchronization again: it
+   reads and logs every pending byte until no byte arrives for a quiet period
+   (`limits.quiet_period_s`, default 0.2 s). The bytes are logged, never
+   hidden. If the line is not quiet within the command timeout plus the quiet
+   period, synchronization is not established. Then the service sends nothing
+   more and the job ends with `communication_lost`.
+4. A step is repeated at most `max_retries` times (deployment configuration).
+   Each failed attempt, the new synchronization, and each repetition are
+   protocol lines.
+5. When the limit is reached, the job ends with `communication_lost`. The
+   cleanup of the error path runs first, as long as the dialog is
+   synchronized: `QUIT` inside a menu or after a failed `CONF`, `HIP`, or
+   `MEG`, then `GTL`. A cleanup step is never repeated. If the `*IDN?` reply
+   is still garbled at the limit, the job ends with
+   `instrument_not_identified` instead.
+6. A repeated setting sends the same absolute value again. A repeated context
+   command can find the instrument in the context that the first attempt
+   already selected. If the instrument reports this as a dialog error, the
+   register check (`*STB?`, `*ESR?`) before `MEAS` ends the job with
+   `dialog_error` without `MEAS`. Whether every such case sets a dialog error
+   is not verified (V3, V8).
+7. If the client application aborts the job after a failed attempt, the step
+   is not repeated. The cleanup of rule 5 runs, and the job ends `aborted`
+   with `aborted_by_client`, never with `communication_lost`.
+
+After `MEAS`, the strict rules 3 and 4 stay in force without exception.
+`MEAS` is never repeated, and no step after `MEAS` (status reads, `*ESR?`,
+`MEAS?`, the cleanup) is repeated. A missing reply after `MEAS` does not show
+whether the test started or stopped.
+
+The quiet period is a provisional rule. It does not resolve the open
+blockers: V1 (response, XON, and `Z` framing) and V3 (remote re-entry, also
+after a repeated `REM`) remain blockers in the
+[verification register](README.md#verification-register). Observations from
+[issue #4](https://github.com/gregor-j/dxs500/issues/4) can replace the rule.
 
 Do not attempt to validate abort/discharge behavior by deliberately creating
 hazardous conditions. The separately approved verification work is scoped in

@@ -30,7 +30,7 @@ class PortJobsTest(ServiceTestCase):
         self.assertEqual(409, self.post("/api/v1/jobs", READINESS)[0])
         self.assertEqual(sent, self.simulator("port-a").received)
         self.assertEqual("running", self._state(job_id))
-        self.assertTrue(self.wait_until(lambda: self._state(job_id) == "failed", timeout=5))
+        self.assertTrue(self.wait_until(lambda: self._state(job_id) == "failed", timeout=10))
 
     def test_jobs_on_two_ports_run_at_the_same_time(self):
         self._silence("port-a")
@@ -39,7 +39,7 @@ class PortJobsTest(ServiceTestCase):
         job_b = self.run_readiness("port-b")
         self.assertEqual("completed", job_b["state"])
         self.assertEqual("running", self._state(job_a))
-        self.assertTrue(self.wait_until(lambda: self._state(job_a) == "failed", timeout=5))
+        self.assertTrue(self.wait_until(lambda: self._state(job_a) == "failed", timeout=10))
 
     def test_last_result_stays_until_the_next_job_on_the_port_starts(self):
         first = self.run_readiness("port-a")

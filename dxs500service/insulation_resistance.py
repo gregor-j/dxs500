@@ -172,7 +172,7 @@ def configuration_commands(params):
     return global_settings, function_settings
 
 
-def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
+def run(link, params, publish_identity, poll_interval_s, grace_s, abort):
     """Run the insulation-resistance measurement and return its result.
 
     Result: `resistance_ohm` and the test `verdict` (`pass` or `fail`).
@@ -181,38 +181,38 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s, abort):
     `abort` is a threading.Event. When it is set, the workflow runs the cleanup
     and raises Aborted, until the end of the test is known.
     """
-    identity = dxs500.identify(link, trace)
+    identity = dxs500.identify(link, abort)
     publish_identity(identity)
-    status = dxs500.decode_status(link.query("*STB?"))
+    status = dxs500.read_status(link, abort)
     if status["test_running"]:
-        ac_hipot._fail(link, trace, CAUSE_TEST_RUNNING_AT_START,
-                       "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
-                       result=ac_hipot.STATE_UNCLEAR_RESULT)
+        dxs500.fail(link, CAUSE_TEST_RUNNING_AT_START,
+                    "a test is still running at the start; state is unclear", dxs500.CLEANUP_TEST,
+                    result=ac_hipot.STATE_UNCLEAR_RESULT)
 
-    ac_hipot.configure(link, trace, abort, "MEG", configuration_commands(params))
-    ac_hipot._check_registers(link, trace, ["QUIT", "GTL"])
-    ac_hipot.check_abort(link, trace, abort, ["QUIT", "GTL"])
+    ac_hipot.configure(link, abort, "MEG", configuration_commands(params))
+    ac_hipot._check_registers(link, abort, dxs500.CLEANUP_MENU)
+    ac_hipot.check_abort(link, abort, dxs500.CLEANUP_MENU)
 
     link.command("MEAS")
-    trace.info("MEAS sent once; the service never repeats it")
-    after_start = ["STOP", "QUIT", "GTL"]
-    ac_hipot._wait_for_end(link, trace, params, poll_interval_s, grace_s, abort, after_start)
+    link.trace.info("MEAS sent once; the service never repeats it")
+    after_start = dxs500.CLEANUP_TEST
+    ac_hipot._wait_for_end(link, params, poll_interval_s, grace_s, abort, after_start)
 
     event = dxs500.decode_event_register(link.query("*ESR?"))
-    trace.info("event byte %d" % event["raw"])
+    link.trace.info("event byte %d" % event["raw"])
     if event["dialog_error_command"] or event["dialog_error_range_or_context"]:
-        ac_hipot._fail(link, trace, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", after_start)
+        dxs500.fail(link, CAUSE_DIALOG_ERROR, "the instrument reported a dialog error", after_start)
 
     # Read the value in the function context, before the cleanup can destroy it.
     reply = link.query("MEAS?")
     match = _MEASUREMENT.match(reply)
     if not match:
-        ac_hipot._fail(link, trace, CAUSE_STATE_UNCLEAR,
-                       "malformed MEAS? reply %s" % dxs500.escape(reply), after_start)
+        dxs500.fail(link, CAUSE_STATE_UNCLEAR,
+                    "malformed MEAS? reply %s" % dxs500.escape(reply), after_start)
     result = {
         "resistance_ohm": float(match.group(1)),
-        "verdict": ac_hipot.final_verdict(link, trace, after_start),
+        "verdict": ac_hipot.final_verdict(link, after_start),
     }
-    trace.info("measured %g ohm; test verdict %s" % (result["resistance_ohm"], result["verdict"]))
-    ac_hipot.cleanup(link, trace, after_start)
+    link.trace.info("measured %g ohm; test verdict %s" % (result["resistance_ohm"], result["verdict"]))
+    dxs500.cleanup(link, after_start)
     return result

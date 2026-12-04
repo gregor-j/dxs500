@@ -86,7 +86,9 @@ event without discarding bytes belonging to another response. Do not send a
 new message merely because a payload or Z arrived. Do not clear the receive
 buffer to hide unsynchronized traffic or assume a fixed delay restores
 synchronization. Use bounded waits, but leave the exact framing algorithm
-blocked until V1 is resolved.
+blocked until V1 is resolved. The job service has one provisional exception
+before `MEAS`: see
+[bounded retry before `MEAS`](safety-and-recovery.md#bounded-retry-before-meas).
 
 ## Remote lifecycle and contexts
 
@@ -129,4 +131,6 @@ cannot be assigned a fabricated manufacturer completion deadline.
 
 A timed-out write/start/configuration exchange may have taken effect.
 Do not blindly retry `MEAS` or configuration, declare a failed specimen, or
-assume the output is off. Follow [safety and recovery](safety-and-recovery.md).
+assume the output is off. Follow [safety and recovery](safety-and-recovery.md);
+it allows a bounded retry of steps before `MEAS` only after synchronization is
+established again.
