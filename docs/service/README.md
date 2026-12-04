@@ -2,8 +2,9 @@
 
 The job service runs on the instrument host. It starts the forwarding process
 of each configured port, supervises them, and reports the port state over HTTP.
-This version runs the readiness check and the AC Hipot test (`ac_hipot`) of the
-DXS500. The `insulation_resistance` job and the abort endpoint follow later.
+This version runs the readiness check, the AC Hipot test (`ac_hipot`), and the
+insulation-resistance measurement (`insulation_resistance`) of the
+DXS500. The abort endpoint follows later.
 The service sends nothing to an instrument on its own, also after a restart.
 
 Runtime: Python 2.7.16, pyserial 3.4, and the standard library only. Code must
@@ -50,7 +51,7 @@ forwarding processes it started.
     {"version": "0.1.0", "ports": {"port-1": {"owner": "forwarding_process", "job_id": null}}}
 
 `POST /api/v1/jobs` starts a job. The body has `instrument` (`dxs500`), `port`
-(a configured port identifier), `type` (`readiness` or `ac_hipot`), `parameters` (for `ac_hipot`), and `context` (an object
+(a configured port identifier), `type` (`readiness`, `ac_hipot`, or `insulation_resistance`), `parameters` (for `ac_hipot` and `insulation_resistance`), and `context` (an object
 of string fields). Responses:
 
 | Status | Meaning |
@@ -137,6 +138,38 @@ More cause codes: `interlock_open`, `instrument_error`, `dialog_error`,
 the dialog is synchronized. It reports each failed cleanup step. The job
 ends when the test has not ended `job_timeout_s` seconds after the planned
 rise, hold, and fall times.
+
+## Insulation-resistance job
+
+Type `insulation_resistance`. All values are SI base units. Validation works as
+for `ac_hipot`: the service returns 400 with all errors before it sends any byte.
+
+| Parameter | Rule |
+| --- | --- |
+| `parameter_set` | Integer 0-9. Reserved for automated jobs by the client application. |
+| `voltage_v` | Whole volts, 10-500 (standard instrument, without option XS-26) |
+| `lower_resistance_limit_ohm` | 50 kohm-200 Gohm. With `filter_mode` `CAP`, at least 1 Mohm. |
+| `upper_resistance_limit_ohm` | Number above the lower limit, from 50 kohm up to below 200 Gohm, or `"disabled"` (sent as the maximum threshold 200 Gohm, which disables the comparison) |
+| `rise_time_s`, `fall_time_s` | Whole seconds, 1-999 |
+| `hold_time_s` | Whole seconds, 1-999. 0 (continuous measurement) is rejected: the job would not end on its own. |
+| `filter_mode` | `NOR` or `CAP` |
+
+All parameters are required. The service rejects any other name. A setting
+that is blocked by V5 or V6 gets the cause `unverified_setting` and is never
+guessed:
+
+- a lower limit below 50 kohm, including 0 (V5);
+- fractional or V/s rise, hold, or fall times (V6).
+
+Workflow: `REM`, `*IDN?`, `*STB?` (a running test is stopped, and the job ends
+with `test_running_at_start`), `SRQ`, `CONF` with `FILT`, `QUIT`, `MEG`, `PAR`,
+`DCV`, `CBHLIM`, `HLIM`, `LLIM`, `RTIM`, `HTIM`, `FTIM`. Then `*STB?` and
+`*ESR?`, `MEAS` once (never repeated), status polling, `*ESR?`, `MEAS?`, and the
+cleanup `STOP`, `QUIT`, `GTL`. Status handling and the other cause codes are
+the same as for `ac_hipot`.
+
+The result has `resistance_ohm` and `verdict` (`pass` or `fail`). A failed
+specimen is a `completed` job with verdict `fail`.
 
 ## Port takeover
 
