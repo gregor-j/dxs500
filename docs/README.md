@@ -10,8 +10,8 @@ the instrument host, offers an HTTP API, and supports serial instruments. The
 DXS500 is the first instrument. Further serial instruments follow through the
 same API. The [job service](service/README.md) has the
 configuration, the supervision of forwarding processes, the health endpoint,
-GELF logging, port takeover, and the DXS500 readiness check. Measurement jobs
-are not yet implemented.
+GELF logging, port takeover, the DXS500 readiness check, and the AC Hipot test
+job. The insulation-resistance job is not yet implemented.
 
 ## Reading order
 

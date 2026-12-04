@@ -2,8 +2,8 @@
 
 The job service runs on the instrument host. It starts the forwarding process
 of each configured port, supervises them, and reports the port state over HTTP.
-This version runs the readiness check of the DXS500. The measurement jobs
-(`ac_hipot`, `insulation_resistance`) and the abort endpoint follow later.
+This version runs the readiness check and the AC Hipot test (`ac_hipot`) of the
+DXS500. The `insulation_resistance` job and the abort endpoint follow later.
 The service sends nothing to an instrument on its own, also after a restart.
 
 Runtime: Python 2.7.16, pyserial 3.4, and the standard library only. Code must
@@ -21,7 +21,7 @@ One JSON file defines all deployment values. The repository contains only
 | `ports.<id>.forwarding` | `start` and `stop`: forwarding command as a list of strings |
 | `http` | `host` and `port` to listen on |
 | `gelf` | `host`, `port`, and `facility` of the central log server |
-| `limits` | `max_retries`, `command_timeout_s`, `job_timeout_s`, `supervise_interval_s` |
+| `limits` | `max_retries`, `command_timeout_s`, `job_timeout_s`, `supervise_interval_s`, and optional `status_poll_interval_s` (seconds between status reads while a test runs; default 0.5) |
 
 A missing or invalid file stops the start-up. The service logs the cause to
 standard error (and to GELF when the file gives a GELF setting) and exits with
@@ -50,7 +50,7 @@ forwarding processes it started.
     {"version": "0.1.0", "ports": {"port-1": {"owner": "forwarding_process", "job_id": null}}}
 
 `POST /api/v1/jobs` starts a job. The body has `instrument` (`dxs500`), `port`
-(a configured port identifier), `type` (`readiness`), and `context` (an object
+(a configured port identifier), `type` (`readiness` or `ac_hipot`), `parameters` (for `ac_hipot`), and `context` (an object
 of string fields). Responses:
 
 | Status | Meaning |
@@ -80,6 +80,63 @@ is not a DXS500; the service sends nothing more), `communication_lost`
 (timeout, incomplete or malformed reply, or stray traffic; the service sends
 nothing blindly afterwards), and `port_unavailable` (the serial port does not
 open).
+
+## AC Hipot job
+
+Type `ac_hipot`. All values are SI base units. The service validates the
+`parameters` before it sends any byte. It returns 400 with the list of all
+errors, and each error has `field` and `message`.
+
+| Parameter | Rule |
+| --- | --- |
+| `parameter_set` | Integer 0-9. Reserved for automated jobs by the client application. |
+| `voltage_v` | Whole volts, 100-5000 |
+| `upper_current_limit_a` | 0.0001-0.0999 A, multiple of 0.0001 A |
+| `lower_current_limit_a` | Number below the upper limit (same range), or `"disabled"` (sent as `LLIM` 0) |
+| `detection_mode` | `I`, `FI`, `I+DELTA`, `FI+DELTA`, `DELTA`. `OFF` is rejected. |
+| `timing_mode` | `AUT` or `UDIV2`. The untimed mode `FAIL` is rejected. |
+| `rise_time_s`, `fall_time_s` | Whole seconds, 0-999 |
+| `hold_time_s` | Whole seconds, 1-999 |
+| `filter_mode` | `NOR`, `CAP`, `RHT` |
+| `power_mode_m335` | `true` or `false` |
+| `ramp_detection_mode` | `OFF` or a detection mode. `I` and `I+DELTA` need `ramp_current_display` true and rise and fall times of at least 2 s. |
+| `ramp_voltage_display`, `ramp_current_display` | `true` or `false` |
+
+All parameters are required. The service rejects any other name.
+
+A setting whose serial contract is a verification blocker (V4-V7 in
+[the device documents](device/README.md#verification-register)) never gets a
+guessed value. The service returns 400, and the error has `cause`
+`unverified_setting` and `blocker` (for example `V4`). This applies to:
+
+- voltages below 100 V and currents above 99.9 mA (V4);
+- a lower limit that is not a multiple of 0.1 mA (V4);
+- fractional rise, hold, or fall times (V6);
+- the Delta-I threshold of detection modes with `DELTA`, and the ramp
+  thresholds (`ramp_current_limit_a`, `ramp_delta_current_threshold_a`) of ramp
+  detection modes that need them (V7). A job with such a mode cannot run yet.
+
+Workflow: `REM`, `*IDN?`, `*STB?` (a running test is stopped, and the job ends
+with `test_running_at_start`), `SRQ`, `CONF` with `FILT`, `EXP ON`, `M335`,
+`QUIT`, `HIP`, `PAR`, `ACV`, `CBHLIM`, `HLIM`, `LLIM`, `DET`, `TIM`, `RTIM`,
+`HTIM`, `FTIM`, `RDET`, `UDISP`, `IDISP`. Then `*STB?` and `*ESR?` check
+interlock, instrument error, and dialog errors. Then the service sends `MEAS`
+once and never repeats it. It reads `*STB?` every `status_poll_interval_s`.
+A not-running status ends the test when the test was seen running or a `Z`
+event arrived. Otherwise, after three reads, the job ends with
+`state_unclear`. Then `*ESR?`, `MEAS?`, and the cleanup `STOP`, `QUIT`, `GTL`.
+
+The result has `voltage_v`, `current_a`, and `verdict` (`pass` or `fail`). A
+failed specimen is a `completed` job with verdict `fail`. The job status has the
+effective `parameters`. The protocol records that the mains frequency was not
+set or checked.
+
+More cause codes: `interlock_open`, `instrument_error`, `dialog_error`,
+`state_unclear` (no valid test evidence, or `MEAS?` not readable), and
+`test_running_at_start`. After an error, the service runs the cleanup as long as
+the dialog is synchronized. It reports each failed cleanup step. The job
+ends when the test has not ended `job_timeout_s` seconds after the planned
+rise, hold, and fall times.
 
 ## Port takeover
 

@@ -178,6 +178,31 @@ def parse_identity(reply):
     }
 
 
+_EVENT_REPLY = re.compile(r"^#H([0-9A-Fa-f]{1,2})$")
+
+
+def decode_event_register(reply):
+    """Return the decoded event byte of a `*ESR?` reply (see docs/device/status-and-errors.md)."""
+    match = _EVENT_REPLY.match(reply)
+    if not match:
+        raise CommunicationError("malformed_response", "malformed event reply %s" % escape(reply))
+    value = int(match.group(1), 16)
+    return {
+        "raw": value,
+        "dialog_error_range_or_context": bool(value & 0x10),
+        "dialog_error_command": bool(value & 0x20),
+        "power_on": bool(value & 0x80),
+    }
+
+
+class JobFailed(Exception):
+    """A workflow ended without a valid result. `cause` is the stable cause code."""
+
+    def __init__(self, cause, message):
+        Exception.__init__(self, message)
+        self.cause = cause
+
+
 class NotIdentified(Exception):
     """The instrument on the port is not a DXS500."""
 

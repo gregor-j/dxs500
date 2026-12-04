@@ -109,6 +109,7 @@ def make_config(gelf_port, ports=("port-a", "port-b")):
             "command_timeout_s": 1.0,
             "job_timeout_s": 60.0,
             "supervise_interval_s": 0.05,
+            "status_poll_interval_s": 0.01,
         },
     }
     for port_id in ports:

@@ -49,7 +49,11 @@ class Dxs500Simulator(object):
             self._pending += data
             while b"\n" in self._pending:
                 message, _, self._pending = self._pending.partition(b"\n")
-                self._out.extend(self.replies.get(message + b"\n", b""))
+                reply = self.replies.get(message + b"\n", b"")
+                if isinstance(reply, list):
+                    # A list scripts successive replies; the last one repeats.
+                    reply = reply.pop(0) if len(reply) > 1 else reply[0]
+                self._out.extend(reply)
             self._cond.notify_all()
         return len(data)
 

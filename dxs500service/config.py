@@ -79,7 +79,11 @@ def _check_limits(limits):
         ("job_timeout_s", float, 0.0, 86400.0),
         ("supervise_interval_s", float, 0.0, 3600.0),
     )
-    _only_keys(limits, [name for name, _, _, _ in spec], "limits")
+    # Optional; the job manager uses 0.5 s when it is missing.
+    _only_keys(limits, [name for name, _, _, _ in spec] + ["status_poll_interval_s"], "limits")
+    if "status_poll_interval_s" in limits:
+        _number(limits["status_poll_interval_s"], "limits.status_poll_interval_s", 0.0, 60.0,
+                exclusive_low=True)
     for name, kind, low, high in spec:
         value = _required(limits, name, "limits")
         where = "limits." + name
