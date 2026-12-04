@@ -70,6 +70,7 @@ no flow control: the XON byte is part of the dialog.
 | `limits.supervise_interval_s` | Yes | Number, above 0 up to 3600 | Seconds between two checks of the forwarding processes. A dead process or a failed start is started again at the next check. | `1.0` |
 | `limits.status_poll_interval_s` | No (default 0.5) | Number, above 0 up to 60 | Seconds between two status reads while a test runs | `0.5` |
 | `limits.quiet_period_s` | No (default 0.2) | Number, above 0 up to 10 | Seconds without a received byte after which the dialog is synchronized again. Provisional until V1 is verified. | `0.2` |
+| `limits.shutdown_timeout_s` | No (default 10) | Number, above 0 up to 3600 | Seconds that a [service stop](job-lifecycle.md#service-stop) waits in total for the running jobs to end. The kill deadline of the init system must be longer, see [image integration](image-integration.md#stop-the-service). | `10.0` |
 
 ## Start script environment
 

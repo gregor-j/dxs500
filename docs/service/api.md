@@ -68,6 +68,7 @@ Responses. The service checks in this order:
 
 | Status | Body | When |
 | --- | --- | --- |
+| 503 | `{"error": "service_stopping"}` | The service stops. This check comes first: the body is not parsed, and a valid or a not valid request gets the same answer. See [service stop](job-lifecycle.md#service-stop). |
 | 400 | `{"errors": [{"field": "body", ...}]}` | The body is not valid JSON or not a JSON object |
 | 404 | `{"error": "not_found", "message": "unknown instrument"}` | `instrument` is not `dxs500` |
 | 404 | `{"error": "not_found", "message": "unknown port"}` | `port` is not in the configuration |
@@ -75,7 +76,7 @@ Responses. The service checks in this order:
 | 409 | `{"error": "port_busy"}` | The port already has a running job |
 | 202 | `{"job_id": "<id>"}` | The job started. The id is a string of 32 hexadecimal characters. |
 
-For 400, 404, and 409, the service sends nothing to the instrument and does not
+For 503, 400, 404, and 409, the service sends nothing to the instrument and does not
 change the port owner.
 
 Each item of `errors` has:
@@ -134,6 +135,10 @@ in this response: poll the status until the job ends. An unknown id returns 404
 with `{"error": "unknown_job"}`. An abort of a job that has ended changes
 nothing. The [job lifecycle](job-lifecycle.md#abort) tells what the abort does.
 
+During a [service stop](job-lifecycle.md#service-stop), the health endpoint,
+the job status, and the abort endpoint work as before until the jobs have
+ended or the shutdown timeout has run out. Then the HTTP server stops.
+
 ## Job types
 
 | Type | Task | Configures the instrument | Starts a test |
@@ -152,7 +157,7 @@ job per port.
 | `running` | The job runs. |
 | `completed` | The job ended with a result. For a measurement job, the result has a test verdict. A failed specimen is `completed` with verdict `fail`. |
 | `failed` | The job ended without a valid result. `cause` tells why. |
-| `aborted` | The client application aborted the job. `cause` is `aborted_by_client`. An abort is not a failure. |
+| `aborted` | The job was aborted. `cause` tells who requested the abort first: `aborted_by_client` or `service_stopping`. An abort is not a failure. |
 
 `cause` is `null` for `running` and `completed`.
 
@@ -173,6 +178,7 @@ operator's language.
 | `test_running_at_start` | `failed` | A test runs before the service sends `MEAS`, for example after a service crash. The service starts no test. When the first `*STB?` of the job finds the test, the service sends `STOP`, `QUIT`, `GTL`, and the `result` is `{"state_unclear": true, "message": "..."}`. |
 | `port_unavailable` | `failed` | The port takeover failed: the forwarding process of the port still runs after the stop, or the serial port does not open. The service sent nothing to the instrument. |
 | `aborted_by_client` | `aborted` | The client application aborted the job. |
+| `service_stopping` | `aborted` | The service stop aborted the job, for example at a host shutdown. See [service stop](job-lifecycle.md#service-stop). |
 
 A blocked setting has the cause `unverified_setting` only in a 400 response.
 It is never a job cause.

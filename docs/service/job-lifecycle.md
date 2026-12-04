@@ -1,7 +1,7 @@
 # Job lifecycle
 
 This document tells how a job runs, how long its status stays available, and
-what happens after an abort, an error, or a service restart. The fields and
+what happens after an abort, an error, a service stop, or a service restart. The fields and
 codes are in the [API reference](api.md).
 
 ## One job per port
@@ -229,9 +229,52 @@ anything for it. The effect depends on the position of the job:
 | After the end of the test is known | No effect. The job ends normally with its result. The protocol records that the abort was ignored. |
 | Job has ended | No effect. |
 
-An aborted job ends in state `aborted` with the cause `aborted_by_client`. An
-abort is not a failure. The service reports each failed cleanup step, as after
-an error.
+An aborted job ends in state `aborted`. An abort is not a failure. The service
+reports each failed cleanup step, as after an error.
+
+The first abort request of a job sets its cause: `aborted_by_client` for
+`POST /api/v1/jobs/{id}/abort`, `service_stopping` for a
+[service stop](#service-stop). A later request has no other effect: the
+protocol only records it, and the cause stays the same.
+
+## Service stop
+
+A service stop (for example `SIGTERM` at a host shutdown) is an abort of every
+running measurement job. Closing the serial port does not stop a test: the
+service must send `STOP` before it closes the port. The stop has these steps:
+
+1. The service refuses new jobs. `POST /api/v1/jobs` returns 503 with
+   `{"error": "service_stopping"}`. This is the first check, before the body is
+   parsed. The service sends nothing to the instrument and does not change the
+   port owner.
+2. The service requests an abort with the cause `service_stopping` for each
+   running measurement job. The protocol records
+   `abort requested: the service is stopping` (warning) before the service
+   sends anything for it. The [abort](#abort) table applies unchanged: no
+   further setting and no `MEAS` before `MEAS`; `STOP`, `QUIT`, `GTL` at once
+   after `MEAS`; no effect after the end of the test is known. A readiness
+   check runs to its end. Its protocol records that.
+3. The service waits until all jobs have ended, but not longer than
+   `limits.shutdown_timeout_s` (default 10 s) in total. This is one deadline
+   for all jobs. Without running jobs, the service does not wait. The health
+   endpoint, the job status, and the abort endpoint work as before during the
+   wait.
+4. For each job that still runs at the deadline, the service logs the error
+   `shutdown timeout` with the port and the job id. The protocol of the job
+   records `service stop timeout: the instrument state is unclear` (error).
+   The job state stays `running`: the service does not know the end.
+5. The service stops the HTTP server, closes the serial ports, stops the
+   forwarding processes, and logs `service stop`.
+
+The shutdown timeout only limits the wait. It does not make a job safe that
+still runs at the timeout. Check the instrument with the manufacturer's
+procedures. The next measurement job on that port finds a running test with
+its first `*STB?` (see [service restart](#service-restart)).
+
+A second stop request during the stop (a second `SIGTERM` or `SIGINT`) is
+logged and ignored. It does not shorten the wait. The
+[image integration guide](image-integration.md#stop-the-service) tells how
+long the init system must wait.
 
 ## Service restart
 
