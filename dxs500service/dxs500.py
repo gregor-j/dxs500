@@ -24,6 +24,20 @@ CLEANUP_MENU = ("QUIT", "GTL")
 # After MEAS: stop the test first.
 CLEANUP_TEST = ("STOP", "QUIT", "GTL")
 
+# The cleanup of the phase that a sent command reaches. A command that is not
+# in this table keeps the phase. The phase changes when the command is sent,
+# because a command without acknowledgement can still have taken effect.
+_PHASE_CLEANUP = {
+    "REM": CLEANUP_REMOTE,
+    "CONF": CLEANUP_MENU,
+    "HIP": CLEANUP_MENU,
+    "MEG": CLEANUP_MENU,
+    "QUIT": CLEANUP_REMOTE,
+    "MEAS": CLEANUP_TEST,
+    "STOP": CLEANUP_MENU,
+    "GTL": (),
+}
+
 # Failure kinds after which a step before MEAS can be repeated. A port error is
 # a host problem, not a disturbance of the dialog: it is never repeated.
 RETRYABLE_KINDS = frozenset([
@@ -102,6 +116,27 @@ class Link(object):
         self.events = 0
         # True as soon as MEAS was sent. After that, no step is ever repeated.
         self.meas_sent = False
+        # The cleanup of the reached phase. See phase_cleanup.
+        self._phase_cleanup = CLEANUP_REMOTE
+        # True from the start of a send until its acknowledgement (and reply) arrived.
+        self._exchange_open = False
+
+    @property
+    def phase_cleanup(self):
+        """Return the cleanup commands of the reached phase.
+
+        The phase comes from the last sent command that changes it (see
+        `_PHASE_CLEANUP`). The cleanup never contains a step that was already sent.
+        """
+        return self._phase_cleanup
+
+    @property
+    def synchronized(self):
+        """Return True if a command can be sent: framing is intact and no exchange is open.
+
+        An exchange that an internal error interrupted leaves the dialog not synchronized.
+        """
+        return self._synchronized and not self._exchange_open
 
     def command(self, text):
         """Send a message and wait for its acknowledgement."""
@@ -116,8 +151,10 @@ class Link(object):
     def _send(self, text):
         if not self._synchronized:
             raise CommunicationError("unsynchronized", "refusing to send: framing is lost")
+        self._exchange_open = True
         if text == "MEAS":
             self.meas_sent = True
+        self._phase_cleanup = _PHASE_CLEANUP.get(text, self._phase_cleanup)
         data = text.encode("ascii") + self._framing.COMMAND_END
         self.trace.tx(data)
         try:
@@ -174,6 +211,7 @@ class Link(object):
                 partial = b""
             else:
                 partial += byte
+        self._exchange_open = False
         return reply
 
     def _fail(self, kind, message):
@@ -214,6 +252,8 @@ class Link(object):
             self.trace.rx(drained)
             self.trace.warning("discarded %d bytes that belong to no current step" % len(drained))
         self._synchronized = True
+        # The failed exchange is over: its pending bytes are read and logged.
+        self._exchange_open = False
         return True
 
 
