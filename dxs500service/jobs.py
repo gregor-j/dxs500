@@ -110,13 +110,12 @@ class Protocol(object):
         self.line(log_module.ERROR, message)
 
 
-_REQUEST_LINES = {
-    CAUSE_ABORTED_BY_CLIENT: "abort requested by the client application",
-    CAUSE_SERVICE_STOPPING: "abort requested: the service is stopping",
-}
-_READINESS_LINES = {
-    CAUSE_ABORTED_BY_CLIENT: "abort ignored: a readiness check always runs to its end",
-    CAUSE_SERVICE_STOPPING: "the service is stopping: a readiness check runs to its end",
+# Abort cause -> (protocol line of a measurement job, protocol line of a readiness check).
+_ABORT_LINES = {
+    CAUSE_ABORTED_BY_CLIENT: ("abort requested by the client application",
+                              "abort ignored: a readiness check always runs to its end"),
+    CAUSE_SERVICE_STOPPING: ("abort requested: the service is stopping",
+                             "the service is stopping: a readiness check runs to its end"),
 }
 
 _LEVEL_NAMES = {log_module.INFO: "info", log_module.WARNING: "warning", log_module.ERROR: "error"}
@@ -167,18 +166,19 @@ class Job(object):
         end. The first request sets the cause; the protocol records it before
         the workflow can read it. A later request is only recorded.
         """
+        request_line, readiness_line = _ABORT_LINES[cause]
         with self._lock:
             if self.state != STATE_RUNNING:
                 return
             if self.type == TYPE_READINESS:
-                self.protocol.info(_READINESS_LINES[cause])
+                self.protocol.info(readiness_line)
                 return
             if self.abort_requested.is_set():
                 self.protocol.info("%s; the abort continues with the cause %s" % (
-                    _REQUEST_LINES[cause], self.abort_cause))
+                    request_line, self.abort_cause))
                 return
             self.abort_cause = cause
-            self.protocol.warning(_REQUEST_LINES[cause])
+            self.protocol.warning(request_line)
             self.abort_requested.set()
 
     def set_instrument(self, identity):
@@ -226,8 +226,6 @@ class JobManager(object):
         Raise ServiceStopping, UnknownTarget, InvalidJob, or PortBusy.
         Validation happens before any byte goes to the instrument.
         """
-        if self.stopping:
-            raise ServiceStopping()
         if not isinstance(request, dict):
             raise InvalidJob([{"field": "body", "message": "must be a JSON object"}])
         if request.get("instrument") != INSTRUMENT:
@@ -272,8 +270,11 @@ class JobManager(object):
             self._last[port] = job
             thread = threading.Thread(target=self._run, args=(job,))
             thread.daemon = True
+            # Start the thread under the lock: stop() then sees every created job as alive,
+            # aborts it, and waits for it. A job started after the selection of stop() could
+            # send MEAS after the ports are closed.
+            thread.start()
             self._runs.append((job, thread))
-        thread.start()
         return job_id
 
     def status(self, job_id, after=0):
