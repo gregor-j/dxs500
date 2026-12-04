@@ -17,8 +17,9 @@ scanning and push protection are enabled.
 2. Keep the change focused and explain its purpose in the pull request.
 3. Open the pull request against `main`. Use a clear, descriptive title: it
    becomes the squash commit title.
-4. Describe how you checked the change and any limitations. There are currently
-   no CI workflows or required status checks.
+4. Describe how you checked the change and any limitations. The `Test` workflow
+   runs the test suite on every pull request. There are no required status
+   checks. Run the suite locally with `tests/run.sh`.
 5. Resolve all review conversations before merging.
 
 All changes to `main` must go through a pull request, including changes made by

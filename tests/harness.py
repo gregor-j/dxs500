@@ -1,0 +1,165 @@
+# -*- coding: utf-8 -*-
+"""Test harness: start the service in this process and observe it from outside.
+
+The harness gives a test configuration, a local UDP receiver for GELF messages,
+and a fake forwarding-process controller that records start and stop calls.
+Tests observe the service over HTTP and GELF.
+"""
+from __future__ import print_function
+
+import json
+import socket
+import StringIO
+import threading
+import time
+import unittest
+import urllib2
+
+from dxs500service import service
+
+
+class GelfReceiver(object):
+    """Collect GELF datagrams on a local UDP socket."""
+
+    def __init__(self):
+        """Listen on a free local port (`port`) in a background thread."""
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._socket.bind(("127.0.0.1", 0))
+        self._socket.settimeout(0.05)
+        self.port = self._socket.getsockname()[1]
+        self.messages = []
+        self._running = True
+        self._thread = threading.Thread(target=self._loop)
+        self._thread.daemon = True
+        self._thread.start()
+
+    def _loop(self):
+        """Receive datagrams until closed."""
+        while self._running:
+            try:
+                data, _ = self._socket.recvfrom(65535)
+            except socket.timeout:
+                continue
+            self.messages.append(json.loads(data.decode("utf-8")))
+
+    def wait_for(self, short_message, timeout=3.0):
+        """Return the first message with this short message, or None."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for message in list(self.messages):
+                if message["short_message"] == short_message:
+                    return message
+            time.sleep(0.02)
+        return None
+
+    def close(self):
+        """Stop receiving and release the socket."""
+        self._running = False
+        self._thread.join()
+        self._socket.close()
+
+
+class FakeController(object):
+    """Record forwarding-process calls. A test can make a process die."""
+
+    def __init__(self):
+        self.calls = []
+        self.running = {}
+        self.failing_starts = set()
+        self._lock = threading.Lock()
+
+    def start(self, port_id, command):
+        """Record a start call. Fail if the port is in `failing_starts`."""
+        with self._lock:
+            self.calls.append(("start", port_id, list(command)))
+            if port_id in self.failing_starts:
+                raise OSError("cannot start")
+            self.running[port_id] = True
+
+    def stop(self, port_id, command):
+        """Record a stop call."""
+        with self._lock:
+            self.calls.append(("stop", port_id, list(command or [])))
+            self.running[port_id] = False
+
+    def is_running(self, port_id):
+        """Return whether the fake process runs."""
+        with self._lock:
+            return self.running.get(port_id, False)
+
+    def die(self, port_id):
+        """Make the fake process of the port die."""
+        with self._lock:
+            self.running[port_id] = False
+
+    def starts(self, port_id):
+        """Return the start calls of the port."""
+        return [c for c in list(self.calls) if c[0] == "start" and c[1] == port_id]
+
+
+def make_config(gelf_port, ports=("port-a", "port-b")):
+    """Return a valid test configuration that logs to the local GELF port."""
+    config = {
+        "ports": {},
+        "http": {"host": "127.0.0.1", "port": 0},
+        "gelf": {"host": "127.0.0.1", "port": gelf_port, "facility": "test-facility"},
+        "limits": {
+            "max_retries": 2,
+            "command_timeout_s": 1.0,
+            "job_timeout_s": 60.0,
+            "supervise_interval_s": 0.05,
+        },
+    }
+    for port_id in ports:
+        config["ports"][port_id] = {
+            "device": "/dev/test-" + port_id,
+            "line": {"baudrate": 9600, "bytesize": 8, "parity": "N", "stopbits": 1},
+            "forwarding": {
+                "start": ["forward", "start", port_id],
+                "stop": ["forward", "stop", port_id],
+            },
+        }
+    return config
+
+
+class ServiceTestCase(unittest.TestCase):
+    """Base class: one running service per test."""
+
+    restart_count = 0
+
+    def setUp(self):
+        """Start the service with a fake controller."""
+        self.gelf = GelfReceiver()
+        self.controller = FakeController()
+        self.config = make_config(self.gelf.port)
+        self.service = service.Service(
+            self.config,
+            controller=self.controller,
+            restart_count=self.restart_count,
+            log=service.make_log(self.config, StringIO.StringIO()),
+        )
+        self.service.start()
+        self.base = "http://127.0.0.1:%d" % self.service.http_port
+
+    def tearDown(self):
+        """Stop the service."""
+        self.service.stop()
+        self.gelf.close()
+
+    def get(self, path):
+        """Return (status, decoded JSON body, content type)."""
+        try:
+            response = urllib2.urlopen(self.base + path, timeout=5)
+        except urllib2.HTTPError as error:
+            response = error
+        body = json.loads(response.read().decode("utf-8"))
+        return response.getcode(), body, response.info().get("Content-Type")
+
+    def wait_until(self, condition, timeout=3.0):
+        """Return True as soon as `condition()` is true, False after `timeout` seconds."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if condition():
+                return True
+            time.sleep(0.02)
+        return condition()

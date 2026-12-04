@@ -1,8 +1,16 @@
-# DXS500 device specification
+# DXS500 device specification and job service
 
-This documentation specifies device behavior for a future local serial library.
-It does not describe a completed or hardware-validated implementation. The scope
-is DXS500 AC dielectric withstand testing and insulation-resistance measurement.
+This documentation has two parts. The device documents specify DXS500 behavior
+for a local serial library. They do not describe a completed or
+hardware-validated implementation. The device scope is DXS500 AC dielectric
+withstand testing and insulation-resistance measurement.
+
+The service documents describe the measuring-instrument job service. It runs on
+the instrument host, offers an HTTP API, and supports serial instruments. The
+DXS500 is the first instrument. Further serial instruments follow through the
+same API. The [job service](service/README.md) is a skeleton: it has the
+configuration, the supervision of forwarding processes, the health endpoint,
+and GELF logging. Jobs and instrument drivers are not yet implemented.
 
 ## Reading order
 
@@ -12,10 +20,12 @@ is DXS500 AC dielectric withstand testing and insulation-resistance measurement.
 4. [Commands](device/commands.md) and [status and errors](device/status-and-errors.md)
 5. [AC Hipot](device/hipot.md) and [insulation resistance](device/insulation-resistance.md)
 6. [Deployment compatibility](deployment/README.md)
+7. [Job service](service/README.md)
 
-Use the [glossary](../GLOSSARY.md) for domain terminology. The documents specify
-device contracts, not a public API, software architecture, CLI, or packaging
-implementation. Other instruments and network transport are outside the target.
+Use the [glossary](../GLOSSARY.md) for domain terminology. The device documents
+specify device contracts, not a public API, software architecture, CLI, or
+packaging implementation. The job service, its HTTP API, and further serial
+instruments are in scope and are documented in the service documents.
 
 ## Evidence conventions
 
