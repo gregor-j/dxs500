@@ -198,9 +198,10 @@ def decode_event_register(reply):
 class JobFailed(Exception):
     """A workflow ended without a valid result. `cause` is the stable cause code."""
 
-    def __init__(self, cause, message):
+    def __init__(self, cause, message, result=None):
         Exception.__init__(self, message)
         self.cause = cause
+        self.result = result
 
 
 class NotIdentified(Exception):

@@ -270,7 +270,7 @@ class JobManager(object):
             protocol.error(str(error))
             job.finish(STATE_FAILED, CAUSE_NOT_IDENTIFIED)
         except dxs500.JobFailed as error:
-            job.finish(STATE_FAILED, error.cause)
+            job.finish(STATE_FAILED, error.cause, error.result)
         except dxs500.CommunicationError as error:
             protocol.error("%s: %s" % (error.kind, error))
             job.finish(STATE_FAILED, CAUSE_COMMUNICATION_LOST)

@@ -42,6 +42,9 @@ RAMP_CURRENT_MIN_TIME_S = 2
 
 FREQUENCY_NOTE = "mains frequency of the AC Hipot test is not set or checked over the serial interface"
 
+# Result of a job that finds a test running at its start: the earlier test is unknown.
+STATE_UNCLEAR_RESULT = {"state_unclear": True, "message": "a test was running at the start; its state is unclear"}
+
 # After this many not-running status reads without any evidence of a test, the start is unclear.
 IDLE_POLLS_BEFORE_UNCLEAR = 3
 
@@ -279,7 +282,8 @@ def cleanup(link, trace, commands):
     """Send the cleanup commands while the dialog stays synchronized.
 
     Report each failed step. Stop at the first failure: the service sends
-    nothing blindly when framing is lost. Return True if every step succeeded.
+    nothing blindly when framing is lost. Return True only if the instrument
+    acknowledged every step. A step that was only sent is not a success.
     """
     for command in commands:
         try:
@@ -288,14 +292,32 @@ def cleanup(link, trace, commands):
             trace.error("cleanup step %s failed (%s): %s; output state is uncertain" % (
                 command, error.kind, error))
             return False
+    trace.info("cleanup completed: %s" % ", ".join(commands))
     return True
 
 
-def _fail(link, trace, cause, message, commands):
-    """Run the cleanup, then raise JobFailed."""
+def _fail(link, trace, cause, message, commands, result=None):
+    """Run the cleanup, then raise JobFailed. `result` states the outcome, if it is known."""
     trace.error(message)
     cleanup(link, trace, commands)
-    raise dxs500.JobFailed(cause, message)
+    raise dxs500.JobFailed(cause, message, result)
+
+
+def final_verdict(link, trace, commands):
+    """Read the status again and return the verdict `pass` or `fail`.
+
+    The PASS bit counts only if the interlock is still closed, the instrument
+    reports no error, and no test runs. The status byte from the end of the
+    test can be stale after an interlock change.
+    """
+    status = dxs500.decode_status(link.query("*STB?"))
+    if not status["interlock_closed"]:
+        _fail(link, trace, CAUSE_INTERLOCK_OPEN, "the interlock opened after the test", commands)
+    if status["instrument_error"]:
+        _fail(link, trace, CAUSE_INSTRUMENT_ERROR, "the instrument reported an error after the test", commands)
+    if status["test_running"]:
+        _fail(link, trace, CAUSE_STATE_UNCLEAR, "a test is running again after the end", commands)
+    return "pass" if status["pass_indication"] else "fail"
 
 
 def _check_registers(link, trace, commands):
@@ -326,7 +348,8 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
     status = dxs500.decode_status(link.query("*STB?"))
     if status["test_running"]:
         _fail(link, trace, CAUSE_TEST_RUNNING_AT_START,
-              "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"])
+              "a test is still running at the start; state is unclear", ["STOP", "QUIT", "GTL"],
+              result=STATE_UNCLEAR_RESULT)
 
     link.command("SRQ")
     global_settings, function_settings = configuration_commands(params)
@@ -343,7 +366,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
     link.command("MEAS")
     trace.info("MEAS sent once; the service never repeats it")
     after_start = ["STOP", "QUIT", "GTL"]
-    status = _wait_for_end(link, trace, params, poll_interval_s, grace_s, after_start)
+    _wait_for_end(link, trace, params, poll_interval_s, grace_s, after_start)
 
     event = dxs500.decode_event_register(link.query("*ESR?"))
     trace.info("event byte %d" % event["raw"])
@@ -359,7 +382,7 @@ def run(link, trace, params, publish_identity, poll_interval_s, grace_s):
     result = {
         "voltage_v": float(match.group(1)),
         "current_a": float(match.group(2)),
-        "verdict": "pass" if status["pass_indication"] else "fail",
+        "verdict": final_verdict(link, trace, after_start),
     }
     trace.info("measured %g V, %g A; test verdict %s" % (
         result["voltage_v"], result["current_a"], result["verdict"]))
